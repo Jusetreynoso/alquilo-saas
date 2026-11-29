@@ -3037,6 +3037,257 @@ class PoliticaDestinoMoraTests(TestCase):
         self.assertEqual(borrador.monto_neto_pagado, Decimal('9000.00'))
 
 
+class SeguridadFase1Test(TestCase):
+    def setUp(self):
+        from .middleware import _thread_local
+        _thread_local.usuario = None
+
+        self.superadmin = User.objects.create_superuser(
+            username='superadmin_sec', email='admin@test.com', password='password123'
+        )
+        self.owner = User.objects.create_user(username='dueno_sec', password='password123')
+        self.plan = PlanSaaS.objects.create(
+            nombre='Plan Sec', precio_mensual=Decimal('10.00'), limite_propiedades=50, activo=True
+        )
+        SuscripcionCliente.objects.create(usuario=self.owner, plan_saas=self.plan, estado='ACTIVA')
+        self.portafolio = Portafolio.objects.create(nombre='Agencia Sec', propietario=self.owner)
+        self.propietario_inm = PropietarioInmueble.objects.create(
+            portafolio=self.portafolio, nombre='Propietario Sec'
+        )
+        self.propiedad = Propiedad.objects.create(
+            portafolio=self.portafolio,
+            propietario_inmueble=self.propietario_inm,
+            nombre_o_numero='Apto Sec 1',
+            estado='OCUPADO',
+        )
+        self.inquilino = Inquilino.objects.create(
+            nombre='Inquilino Sec', telefono='8095550101', creado_por=self.owner
+        )
+        self.contrato = Contrato.objects.create(
+            propiedad=self.propiedad,
+            inquilino=self.inquilino,
+            fecha_inicio=date(2026, 1, 1),
+            monto_renta=Decimal('10000.00'),
+            dia_de_pago=5,
+            porcentaje_mora=Decimal('5.00'),
+            activo=True,
+        )
+        self.factura = Factura.objects.create(
+            contrato=self.contrato,
+            fecha_emision=date(2026, 11, 1),
+            fecha_vencimiento=date(2026, 11, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            monto_servicios=Decimal('0.00'),
+            concepto='Renta 11/2026',
+            estado='ATRASADA',
+        )
+        CargoMora.objects.create(factura=self.factura, monto=Decimal('500.00'), mes_aplicado=11, anio_aplicado=2026)
+        self.recibo = ReciboPago.objects.create(
+            factura=self.factura,
+            monto_pagado=Decimal('1000.00'),
+            fecha_pago=date(2026, 11, 6),
+            registrado_por=self.owner,
+        )
+
+    def test_redireccion_segura_acepta_y_rechaza_urls(self):
+        from django.test import RequestFactory
+        from .utils import redireccion_segura
+
+        rf = RequestFactory()
+
+        # Ruta relativa interna
+        req_rel = rf.post('/accion/', {'next': '/propiedades/?pagina=2'})
+        res_rel = redireccion_segura(req_rel, 'dashboard')
+        self.assertEqual(res_rel.status_code, 302)
+        self.assertEqual(res_rel.url, '/propiedades/?pagina=2')
+
+        # URL absoluta del mismo host (HTTP y HTTPS)
+        req_same_http = rf.get('/accion/?next=http://testserver/contratos/')
+        res_same_http = redireccion_segura(req_same_http, 'dashboard')
+        self.assertEqual(res_same_http.url, 'http://testserver/contratos/')
+
+        req_same_https = rf.get(
+            '/accion/',
+            {'next': 'https://app.alquilo.test/contratos/'},
+            secure=True,
+            HTTP_HOST='app.alquilo.test',
+        )
+        res_same_https = redireccion_segura(req_same_https, 'dashboard')
+        self.assertEqual(res_same_https.url, 'https://app.alquilo.test/contratos/')
+
+        # Sin next ni HTTP_REFERER usa fallback
+        req_empty = rf.get('/accion/')
+        res_empty = redireccion_segura(req_empty, 'lista_contratos')
+        self.assertEqual(res_empty.url, reverse('lista_contratos'))
+
+        # URLs maliciosas rechazadas hacia fallback
+        urls_peligrosas = [
+            'https://otro-sitio.com/phishing',
+            'http://otro-sitio.com',
+            '//otro-sitio.com/login',
+            '///otro-sitio.com',
+            'javascript:alert(1)',
+            'data:text/html,<script>alert(1)</script>',
+            'ftp://testserver/recurso',
+            '/\\otro-sitio.com',
+        ]
+        for mala in urls_peligrosas:
+            req_next = rf.get('/accion/', {'next': mala})
+            res_next = redireccion_segura(req_next, 'dashboard')
+            self.assertEqual(res_next.url, reverse('dashboard'), f"No debió aceptar next={mala!r}")
+
+            req_ref = rf.get('/accion/', HTTP_REFERER=mala)
+            res_ref = redireccion_segura(req_ref, 'dashboard')
+            self.assertEqual(res_ref.url, reverse('dashboard'), f"No debió aceptar referer={mala!r}")
+
+    def test_vistas_reales_next_y_referer_seguro(self):
+        self.client.login(username='dueno_sec', password='password123')
+
+        # 1. gestionar_servicios_contrato: next válido vs externo
+        url_serv = reverse('gestionar_servicios_contrato', args=[self.contrato.id])
+        res_get_mal = self.client.get(f"{url_serv}?next=https://otro-sitio.com")
+        self.assertEqual(res_get_mal.status_code, 200)
+        self.assertEqual(res_get_mal.context['next'], '')
+
+        res_ok = self.client.post(f"{url_serv}?next=/contratos/", {'cargo_categoria[]': [], 'cargo_concepto[]': [], 'cargo_monto[]': []})
+        self.assertEqual(res_ok.status_code, 302)
+        self.assertEqual(res_ok.url, '/contratos/')
+
+        res_bad = self.client.post(url_serv, {
+            'next': '//otro-sitio.com/robar',
+            'cargo_categoria[]': [],
+            'cargo_concepto[]': [],
+            'cargo_monto[]': [],
+        })
+        self.assertEqual(res_bad.status_code, 302)
+        self.assertEqual(res_bad.url, reverse('detalle_propiedad', args=[self.propiedad.id]))
+
+        # 2. quitar_mora_factura: next válido vs externo
+        url_mora = reverse('quitar_mora_factura', args=[self.factura.id])
+        res_mora_ok = self.client.post(url_mora, {'next': '/facturacion/'})
+        self.assertEqual(res_mora_ok.status_code, 302)
+        self.assertEqual(res_mora_ok.url, '/facturacion/')
+
+        res_mora_bad = self.client.post(url_mora, {'next': 'javascript:alert(1)'}, HTTP_REFERER='https://evil.example/x')
+        self.assertEqual(res_mora_bad.status_code, 302)
+        self.assertEqual(res_mora_bad.url, reverse('registrar_pago', args=[self.factura.id]))
+
+        # 3. crear_recordatorio_propietario: next externo cae al fallback
+        url_rec = reverse('crear_recordatorio_propietario')
+        res_rec_bad = self.client.post(url_rec, {
+            'propietario': self.propietario_inm.id,
+            'titulo': 'Liquidación noviembre',
+            'fecha_recordatorio': '2026-12-01',
+            'monto_sugerido': '5000.00',
+            'prioridad': 'NORMAL',
+            'notas': 'Prueba seguridad',
+            'next': 'https://otro-sitio.com',
+        })
+        self.assertEqual(res_rec_bad.status_code, 302)
+        self.assertEqual(res_rec_bad.url, reverse('lista_recordatorios_propietarios'))
+        self.assertTrue(RecordatorioPagoPropietario.objects.filter(titulo='Liquidación noviembre').exists())
+
+        # 4. enviar_whatsapp_recibo: sin teléfono y con HTTP_REFERER externo -> fallback; con teléfono -> wa.me intacto
+        self.inquilino.telefono = ''
+        self.inquilino.save()
+        url_wa = reverse('enviar_whatsapp_recibo', args=[self.recibo.id])
+        res_wa_err = self.client.get(url_wa, HTTP_REFERER='https://otro-sitio.com')
+        self.assertEqual(res_wa_err.status_code, 302)
+        self.assertEqual(res_wa_err.url, reverse('lista_facturas_global'))
+
+        self.inquilino.telefono = '8095550101'
+        self.inquilino.save()
+        res_wa_ok = self.client.get(url_wa)
+        self.assertEqual(res_wa_ok.status_code, 302)
+        self.assertTrue(res_wa_ok['Location'].startswith('https://wa.me/18095550101?text='))
+
+    def test_never_cache_en_recibo_y_solicitud_publicos(self):
+        from unittest.mock import patch
+        from django.core.signing import SignatureExpired
+        from .whatsapp_links import generar_token_recibo
+
+        anon = Client()
+
+        # Recibo público: válido, no-store, manipulado y expirado
+        token = generar_token_recibo(self.recibo.id)
+        url_recibo = reverse('ver_recibo_publico', kwargs={'token': token})
+        res_recibo = anon.get(url_recibo)
+        self.assertEqual(res_recibo.status_code, 200)
+        self.assertIn('no-store', res_recibo.get('Cache-Control', ''))
+        self.assertIn('Inquilino Sec', res_recibo.content.decode('utf-8'))
+
+        res_tampered = anon.get(reverse('ver_recibo_publico', kwargs={'token': token + 'tampered'}))
+        self.assertEqual(res_tampered.status_code, 404)
+
+        with patch('django.core.signing.TimestampSigner.unsign', side_effect=SignatureExpired('Expirado')):
+            res_expired = anon.get(url_recibo)
+            self.assertEqual(res_expired.status_code, 404)
+
+        # Solicitud pública: formulario GET, confirmación POST y estado ya RECIBIDA incluyen no-store
+        solicitud = SolicitudAlquiler.objects.create(propiedad=self.propiedad, estado='ENVIADA')
+        url_sol = reverse('solicitud_publica', kwargs={'codigo_secreto': solicitud.codigo_secreto})
+
+        res_sol_get = anon.get(url_sol)
+        self.assertEqual(res_sol_get.status_code, 200)
+        self.assertIn('no-store', res_sol_get.get('Cache-Control', ''))
+
+        res_sol_post = anon.post(url_sol, {
+            'nombre_completo': 'Prospecto Prueba',
+            'cedula': '001-0000000-1',
+            'telefono': '8095559999',
+            'cantidad_personas': 2,
+            'profesion': 'Abogada',
+            'ingresos_mensuales': '50000.00',
+        })
+        self.assertEqual(res_sol_post.status_code, 200)
+        self.assertIn('no-store', res_sol_post.get('Cache-Control', ''))
+        self.assertIn('Solicitud enviada', res_sol_post.content.decode('utf-8'))
+        solicitud.refresh_from_db()
+        self.assertEqual(solicitud.estado, 'RECIBIDA')
+
+        res_sol_done = anon.get(url_sol)
+        self.assertEqual(res_sol_done.status_code, 200)
+        self.assertIn('no-store', res_sol_done.get('Cache-Control', ''))
+
+    def test_prueba_correo_saas_no_expone_fragmento_clave(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+        from django.contrib.messages import get_messages
+
+        self.client.login(username='superadmin_sec', password='password123')
+        clave_ficticia = 'SG.SECRETO1234567890_NO_MOSTRAR'
+        with override_settings(EMAIL_HOST_PASSWORD=clave_ficticia):
+            with patch('requests.post', side_effect=RuntimeError('Error de red simulado')):
+                res = self.client.post(
+                    reverse('prueba_correo_saas'),
+                    {'correo_prueba': 'destino@ejemplo.com'},
+                    follow=True,
+                )
+        self.assertEqual(res.status_code, 200)
+        mensajes = ' '.join(str(m) for m in get_messages(res.wsgi_request))
+        self.assertIn('ERROR API', mensajes)
+        self.assertNotIn(clave_ficticia[:8], mensajes)
+        self.assertNotIn(clave_ficticia, mensajes)
+
+    def test_sin_render_to_pdf_ni_xhtml2pdf_y_arranque_limpio(self):
+        from django.conf import settings as dj_settings
+        from django.core.management import call_command
+        from . import utils as modulo_utils
+        from . import views as modulo_views
+
+        self.assertFalse(hasattr(modulo_utils, 'render_to_pdf'))
+        self.assertFalse(hasattr(modulo_views, 'render_to_pdf'))
+
+        req_path = os.path.join(dj_settings.BASE_DIR, 'requirements.txt')
+        with open(req_path, 'r', encoding='utf-8') as f:
+            req_texto = f.read().lower()
+        self.assertNotIn('xhtml2pdf', req_texto)
+
+        call_command('check')
+
+
+
 
 
 
