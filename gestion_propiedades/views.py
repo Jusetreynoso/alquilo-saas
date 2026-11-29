@@ -13,7 +13,7 @@ import os
 from django.conf import settings
 from .models import Portafolio, Propiedad, Factura, CargoMora, ReciboPago, Contrato, SolicitudAlquiler, MantenimientoUnidad, Inquilino, PlanSaaS, SuscripcionCliente, AuditLog, GastoProgramado, RegistroProceso, PropietarioInmueble, GastoGeneralPropietario, LiquidacionPropietario, LiquidacionDepositoInquilino, HistorialPrecioPropiedad, CargoAdicionalContrato, DetalleFacturaServicio, RecordatorioPagoPropietario
 from .forms import NuevoClienteSaaSForm, EditarSuscripcionForm, PropiedadForm, ContratoForm, InquilinoForm, MantenimientoForm, PlanSaaSForm, PropietarioInmuebleForm, GastoGeneralPropietarioForm, LiquidacionPropietarioForm, LiquidacionDepositoForm, HistorialPrecioForm, FacturaManualForm, CargoAdicionalContratoForm, RecordatorioPagoPropietarioForm
-from .utils import obtener_nombre_mes
+from .utils import obtener_nombre_mes, obtener_url_segura, redireccion_segura
 import calendar
 import decimal
 from decimal import Decimal
@@ -552,8 +552,8 @@ def quitar_mora_factura(request, factura_id):
 
     if not (es_superadmin or es_dueno_portafolio or es_admin_portafolio):
         messages.error(request, "Acceso restringido: Solo el Administrador del portafolio o el Superadministrador pueden quitar o condonar cargos por mora.")
-        next_url = request.POST.get('next') or request.META.get('HTTP_REFERER') or reverse('registrar_pago', args=[factura.id])
-        return redirect(next_url)
+        candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+        return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
 
     monto_mora = factura.total_mora
     from django.db import transaction
@@ -571,8 +571,8 @@ def quitar_mora_factura(request, factura_id):
         )
 
     messages.success(request, f"¡Mora de RD$ {monto_mora:,.2f} quitada exitosamente para la factura #{factura.id}!")
-    next_url = request.POST.get('next') or request.META.get('HTTP_REFERER') or reverse('registrar_pago', args=[factura.id])
-    return redirect(next_url)
+    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+    return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
 
 @login_required(login_url='/login/')
 def lista_contratos(request):
@@ -1243,7 +1243,11 @@ def gestionar_servicios_contrato(request, contrato_id):
         ).distinct()
     contrato = get_object_or_404(Contrato, id=contrato_id, propiedad__portafolio__in=portafolios)
 
-    next_url = request.GET.get('next') or request.POST.get('next') or ''
+    next_url = obtener_url_segura(
+        request,
+        request.GET.get('next') or request.POST.get('next') or '',
+        fallback='',
+    )
 
     if request.method == 'POST':
         cargos_cat = request.POST.getlist('cargo_categoria[]')
@@ -1282,9 +1286,11 @@ def gestionar_servicios_contrato(request, contrato_id):
             f"Servicios adicionales actualizados exitosamente para {contrato.inquilino.nombre}. Cuota mensual total (renta + servicios): RD$ {contrato.total_cuota_mensual:,.2f}"
         )
 
-        if next_url:
-            return redirect(next_url)
-        return redirect('detalle_propiedad', propiedad_id=contrato.propiedad.id)
+        return redireccion_segura(
+            request,
+            reverse('detalle_propiedad', args=[contrato.propiedad.id]),
+            url=next_url,
+        )
 
     cargos_existentes = contrato.cargos_adicionales.filter(activo=True)
     categorias = CargoAdicionalContrato.CATEGORIA_CHOICES
@@ -2312,7 +2318,7 @@ def cambiar_estado_mantenimiento(request, mantenimiento_id):
         mantenimiento.save()
         messages.success(request, f"Ticket de avería/mantenimiento #{mantenimiento.id} actualizado con éxito a '{mantenimiento.get_estado_display()}'.")
 
-    return redirect(request.META.get('HTTP_REFERER', 'lista_mantenimientos_global'))
+    return redireccion_segura(request, 'lista_mantenimientos_global', url=request.META.get('HTTP_REFERER', ''))
 
 
 @login_required
@@ -4233,9 +4239,7 @@ def crear_recordatorio_propietario(request):
             rec.creado_por = request.user
             rec.save()
             messages.success(request, f'Recordatorio de pago para {rec.propietario.nombre} programado para el {rec.fecha_recordatorio.strftime("%d/%m/%Y")}.')
-            if next_url:
-                return redirect(next_url)
-            return redirect('lista_recordatorios_propietarios')
+            return redireccion_segura(request, 'lista_recordatorios_propietarios', url=next_url or '')
         else:
             messages.error(request, "Por favor revise los campos del formulario de recordatorio.")
     
@@ -4265,10 +4269,8 @@ def cambiar_estado_recordatorio_propietario(request, recordatorio_id, nuevo_esta
         else:
             messages.warning(request, f'Recordatorio descartado.')
     
-    next_url = request.GET.get('next')
-    if next_url:
-        return redirect(next_url)
-    return redirect('lista_recordatorios_propietarios')
+    next_url = request.GET.get('next') or ''
+    return redireccion_segura(request, 'lista_recordatorios_propietarios', url=next_url)
 
 
 @login_required(login_url='/login/')
@@ -4287,10 +4289,8 @@ def eliminar_recordatorio_propietario(request, recordatorio_id):
         recordatorio.delete()
         messages.success(request, f'Recordatorio de pago para {propietario_nombre} eliminado.')
     
-    next_url = request.GET.get('next') or request.POST.get('next')
-    if next_url:
-        return redirect(next_url)
-    return redirect('lista_recordatorios_propietarios')
+    next_url = request.GET.get('next') or request.POST.get('next') or ''
+    return redireccion_segura(request, 'lista_recordatorios_propietarios', url=next_url)
 
 
 # --- MÓDULO DE GASTOS GENERALES Y DEDUCCIONES ---
@@ -6238,7 +6238,7 @@ def enviar_whatsapp_factura(request, factura_id, tipo='RECORDATORIO'):
 
     if not tel_norm:
         messages.error(request, "El inquilino no tiene un número telefónico válido registrado para WhatsApp.")
-        return redirect(request.META.get('HTTP_REFERER') or 'lista_facturas_global')
+        return redireccion_segura(request, 'lista_facturas_global', url=request.META.get('HTTP_REFERER', ''))
 
     tipo_str = str(tipo or '').upper().strip()
     if tipo_str not in ('RECORDATORIO', 'MORA'):
@@ -6250,7 +6250,7 @@ def enviar_whatsapp_factura(request, factura_id, tipo='RECORDATORIO'):
 
     if not wa_url:
         messages.error(request, "No fue posible generar el enlace de WhatsApp.")
-        return redirect(request.META.get('HTTP_REFERER') or 'lista_facturas_global')
+        return redireccion_segura(request, 'lista_facturas_global', url=request.META.get('HTTP_REFERER', ''))
 
     # Registro auditable del intento de envío
     AuditLog.objects.create(
@@ -6298,7 +6298,7 @@ def enviar_whatsapp_recibo(request, recibo_id):
 
     if not tel_norm:
         messages.error(request, "El inquilino no tiene un número telefónico válido registrado para WhatsApp.")
-        return redirect(request.META.get('HTTP_REFERER') or 'lista_facturas_global')
+        return redireccion_segura(request, 'lista_facturas_global', url=request.META.get('HTTP_REFERER', ''))
 
     token = generar_token_recibo(recibo.id)
     link_recibo = request.build_absolute_uri(reverse('ver_recibo_publico', kwargs={'token': token}))
@@ -6315,7 +6315,7 @@ def enviar_whatsapp_recibo(request, recibo_id):
 
     if not wa_url:
         messages.error(request, "No fue posible generar el enlace de WhatsApp.")
-        return redirect(request.META.get('HTTP_REFERER') or 'lista_facturas_global')
+        return redireccion_segura(request, 'lista_facturas_global', url=request.META.get('HTTP_REFERER', ''))
 
     # Registro auditable del intento de envío
     AuditLog.objects.create(
