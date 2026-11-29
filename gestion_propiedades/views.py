@@ -3,6 +3,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect
 from django.contrib.auth.decorators import login_required
+from django.views.decorators.cache import never_cache
 from django.contrib.auth import login
 from django.db.models import Sum, Q, Prefetch, F, Count
 from django.contrib import messages
@@ -1324,6 +1325,7 @@ def generar_solicitud(request, propiedad_id):
     return render(request, 'gestion_propiedades/form_generico.html', context)
 
 # --- IMPORTANTE: NO PONER @login_required AQUÍ ---
+@never_cache
 def solicitud_publica(request, codigo_secreto):
     from .forms import SolicitudPublicaForm
     
@@ -6177,6 +6179,7 @@ def importar_cartera_basora_web(request):
 
 # --- SERVICIOS DE WHATSAPP Y RECIBOS PÚBLICOS ---
 
+@never_cache
 def ver_recibo_publico(request, token):
     """
     Permite abrir y descargar un recibo de pago oficial en PDF/HTML sin requerir inicio de sesión,
