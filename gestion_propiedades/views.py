@@ -3184,7 +3184,8 @@ def prueba_correo_saas(request):
         if hasattr(e, 'response') and e.response is not None:
             error_msg = f"{e} - {e.response.text}"
             
-        detalle_conexion = f"(Detectando configuración -> Llave API: {str(settings.EMAIL_HOST_PASSWORD)[:8]}...)"
+        estado_clave = "configurada" if settings.EMAIL_HOST_PASSWORD else "no configurada"
+        detalle_conexion = f"(Detectando configuración -> Llave API: {estado_clave})"
         messages.error(request, f"❌ BLOQUEO / ERROR API: {error_msg}. {detalle_conexion}. Asegúrate que pusiste bien la API KEY en Railway.")
         
     return redirect('saas_master_control')
