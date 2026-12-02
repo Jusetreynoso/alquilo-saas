@@ -6101,6 +6101,35 @@ def exportar_datos_csv_zip(request):
                 ])
             zip_file.writestr('9_Liquidaciones_Propietarios.csv', output_liq.getvalue().encode('utf-8-sig'))
 
+            # 9b. Historial de Recálculos y Reversiones de Liquidaciones
+            hist_qs = HistorialLiquidacionPropietario.objects.filter(
+                portafolio__in=portafolios
+            ).select_related('propietario_inmueble', 'usuario', 'revertida_por')
+            output_hist = io.StringIO()
+            writer = csv.writer(output_hist)
+            writer.writerow([
+                'ID', 'Liquidación ID', 'Propietario', 'Período', 'Versión', 'Evento',
+                'Rentas Anterior', 'Rentas Nuevo', 'Comisión Anterior', 'Comisión Nueva',
+                'Neto Anterior', 'Neto Nuevo', 'Mora Agencia Anterior', 'Mora Agencia Nueva',
+                'Política', 'Motivo', 'Etiqueta', 'Revertida', 'Usuario', 'Fecha'
+            ])
+            for h in hist_qs:
+                writer.writerow([
+                    h.id, h.liquidacion_id,
+                    h.propietario_inmueble.nombre if h.propietario_inmueble else 'N/A',
+                    f"{h.periodo_mes:02d}/{h.periodo_anio}",
+                    h.numero_version, h.tipo_evento,
+                    h.monto_rentas_cobradas_anterior, h.monto_rentas_cobradas_nuevo,
+                    h.monto_comision_anterior, h.monto_comision_nuevo,
+                    h.monto_neto_pagado_anterior, h.monto_neto_pagado_nuevo,
+                    h.mora_agencia_anterior, h.mora_agencia_nuevo,
+                    h.politica_aplicada, h.motivo, h.etiqueta_version or '',
+                    'Sí' if h.revertida else 'No',
+                    h.usuario.username if h.usuario else '',
+                    h.creado_en.strftime('%Y-%m-%d %H:%M:%S') if h.creado_en else '',
+                ])
+            zip_file.writestr('9b_Historial_Recalculos_Liquidaciones.csv', output_hist.getvalue().encode('utf-8-sig'))
+
             # 10. Recordatorios de Pagos a Propietarios
             recordatorios_qs = RecordatorioPagoPropietario.objects.filter(
                 portafolio__in=portafolios
