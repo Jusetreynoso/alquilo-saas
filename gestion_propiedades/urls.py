@@ -84,6 +84,7 @@ urlpatterns = [
     path('reportes/propietario/recalculo-mora/exportar/', views.exportar_simulacion_recalculo, name='exportar_simulacion_recalculo'),
     path('reportes/propietario/recalculo-mora/aplicar/<int:propietario_id>/', views.aplicar_recalculo_propietario_view, name='aplicar_recalculo_propietario'),
     path('reportes/propietario/recalculo-mora/visibilidad/<int:historial_id>/', views.toggle_visibilidad_marca_recalculada_view, name='toggle_visibilidad_marca_recalculada'),
+    path('reportes/propietario/recalculo-mora/revertir/<int:historial_id>/', views.revertir_recalculo_liquidacion_view, name='revertir_recalculo_liquidacion'),
     path('reportes/propietario/marcar-enviado/<int:propietario_id>/', views.marcar_estado_cuenta_enviado_view, name='marcar_estado_cuenta_enviado'),
 
     # Propietarios de Inmuebles

@@ -408,6 +408,7 @@
                             <th class="text-end">Neto Anterior → Nuevo</th>
                             <th>Motivo / Usuario</th>
                             <th>Estado de Cuenta</th>
+                            <th class="text-center">Reversión</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -433,6 +434,9 @@
                             <td class="small">
                                 <div>{{ h.motivo }}</div>
                                 <span class="text-muted">Por: {{ h.usuario.username|default:"Sistema" }}</span>
+                                {% if h.revertida %}
+                                <div class="text-secondary mt-1">Revertida el {{ h.revertida_en|date:"d/m/Y H:i" }} ({{ h.motivo_reversion }})</div>
+                                {% endif %}
                             </td>
                             <td>
                                 {% if h.estado_cuenta_previo_emitido and not h.revertida and h.tipo_evento == 'RECALCULO' %}
@@ -446,10 +450,19 @@
                                 <span class="text-muted small">---</span>
                                 {% endif %}
                             </td>
+                            <td class="text-center">
+                                {% if h.tipo_evento == 'RECALCULO' and not h.revertida and h.liquidacion.estado == 'PENDIENTE' %}
+                                <button type="button" class="btn btn-sm btn-outline-danger fw-bold" data-bs-toggle="modal" data-bs-target="#modalRevertirHist{{ h.id }}">
+                                    ↩️ Revertir
+                                </button>
+                                {% else %}
+                                <span class="text-muted small">---</span>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="7" class="text-center text-muted py-3">Aún no se han realizado recálculos en esta agencia.</td>
+                            <td colspan="8" class="text-center text-muted py-3">Aún no se han realizado recálculos en esta agencia.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -457,5 +470,37 @@
             </div>
         </div>
     </div>
+
+    {% for h in historial_reciente %}
+    {% if h.tipo_evento == 'RECALCULO' and not h.revertida and h.liquidacion.estado == 'PENDIENTE' %}
+    <div class="modal fade" id="modalRevertirHist{{ h.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST" action="{% url 'revertir_recalculo_liquidacion' h.id %}">
+                    {% csrf_token %}
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold">Revertir Versión v{{ h.numero_version }} — {{ h.propietario_inmueble.nombre }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="small text-muted">
+                            Se restaurarán los valores anteriores de la liquidación {{ h.periodo_mes|stringformat:"02d" }}/{{ h.periodo_anio }}
+                            (Neto RD$ {{ h.monto_neto_pagado_anterior|dinero }}) y la clasificación original de mora de sus recibos.
+                        </p>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Motivo obligatorio de reversión</label>
+                            <textarea name="motivo" class="form-control" rows="2" required minlength="3" placeholder="Ej: Acuerdo especial con el propietario"></textarea>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="submit" class="btn btn-danger fw-bold">Confirmar Reversión</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+    {% endfor %}
 </div>
 {% endblock %}

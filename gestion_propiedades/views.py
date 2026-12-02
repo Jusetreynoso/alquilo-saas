@@ -5159,6 +5159,53 @@ def toggle_visibilidad_marca_recalculada_view(request, historial_id):
 
 @login_required(login_url='/login/')
 @propietario_requerido
+def revertir_recalculo_liquidacion_view(request, historial_id):
+    """
+    Restaura la versión anterior exacta de una liquidación y sus recibos mientras siga sin pagar,
+    exigiendo motivo obligatorio y registrando en AuditLog.
+    """
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    from .services.recalculo_liquidacion_service import (
+        revertir_recalculo_liquidacion,
+        ErrorRecalculoLiquidacion,
+    )
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    if not portafolios.exists():
+        messages.error(request, "Solo el dueño de la agencia puede revertir recálculos de liquidaciones.")
+        return redirect('dashboard')
+
+    historial = get_object_or_404(HistorialLiquidacionPropietario, id=historial_id, portafolio__in=portafolios)
+    motivo = (request.POST.get('motivo') or '').strip()
+
+    try:
+        res = revertir_recalculo_liquidacion(
+            historial_id=historial.id,
+            motivo=motivo,
+            usuario=request.user,
+            portafolios_permitidos=portafolios,
+        )
+        liq = res['liquidacion']
+        messages.success(
+            request,
+            f"Liquidación {liq.periodo_mes:02d}/{liq.periodo_anio} de {liq.propietario_inmueble.nombre} "
+            f"restaurada a su versión anterior (Neto: RD$ {liq.monto_neto_pagado:,.2f})."
+        )
+    except ErrorRecalculoLiquidacion as err:
+        messages.error(request, err.mensaje)
+    except Exception as exc:
+        logger.error(f"Error revirtiendo historial #{historial_id}: {exc}", exc_info=True)
+        messages.error(request, "No fue posible revertir el recálculo. Inténtalo nuevamente.")
+
+    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+    fallback = f"{reverse('simular_recalculo_liquidaciones')}?portafolio_id={historial.portafolio_id}"
+    return redireccion_segura(request, fallback, url=candidata)
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
 def marcar_estado_cuenta_enviado_view(request, propietario_id):
     """Registra explícitamente que el estado de cuenta de un período fue enviado/compartido al propietario."""
     if request.method != 'POST':

@@ -888,3 +888,181 @@ def aplicar_recalculo_propietario(
         'propietario': propietario,
         'portafolio': portafolio,
     }
+
+
+def revertir_recalculo_liquidacion(historial_id, motivo, usuario, portafolios_permitidos=None):
+    """
+    Restaura exactamente la versión anterior de una liquidación y la clasificación de mora
+    de sus recibos asociados dentro de `transaction.atomic()` con bloqueo `select_for_update()`.
+    Solo permitido mientras la liquidación siga sin pagar y sin transferencia registrada.
+    """
+    motivo_limpio = (motivo or '').strip()
+    if len(motivo_limpio) < 3:
+        raise ErrorRecalculoLiquidacion(
+            "Debes indicar un motivo obligatorio para revertir el recálculo.",
+            codigo='MOTIVO_REQUERIDO',
+        )
+
+    with transaction.atomic():
+        qs_hist = HistorialLiquidacionPropietario.objects.select_for_update()
+        if portafolios_permitidos is not None:
+            qs_hist = qs_hist.filter(portafolio__in=portafolios_permitidos)
+
+        historial = qs_hist.get(id=historial_id)
+
+        if historial.tipo_evento != 'RECALCULO':
+            raise ErrorRecalculoLiquidacion(
+                "Solo se pueden revertir registros de recálculo.",
+                codigo='EVENTO_INVALIDO',
+            )
+
+        if historial.revertida:
+            raise ErrorRecalculoLiquidacion(
+                "Este recálculo ya fue revertido anteriormente.",
+                codigo='YA_REVERTIDA',
+            )
+
+        liq = LiquidacionPropietario.objects.select_for_update().get(id=historial.liquidacion_id)
+        if es_liquidacion_pagada(liq):
+            raise ErrorRecalculoLiquidacion(
+                "Esta liquidación ya fue pagada al propietario y no se puede revertir.",
+                codigo='LIQUIDACION_PAGADA',
+            )
+
+        # Exigir revertir en orden LIFO si hubiera múltiples recálculos activos
+        hay_posterior = HistorialLiquidacionPropietario.objects.filter(
+            liquidacion=liq,
+            tipo_evento='RECALCULO',
+            revertida=False,
+            numero_version__gt=historial.numero_version,
+        ).exists()
+        if hay_posterior:
+            raise ErrorRecalculoLiquidacion(
+                "Existe un recálculo más reciente para esta liquidación. Debes revertir primero la última versión.",
+                codigo='VERSION_NO_ES_ULTIMA',
+            )
+
+        items_recibos = list(
+            historial.recibos_afectados.select_related('recibo').order_by('recibo_id_referencia')
+        )
+        recibo_ids = [it.recibo_id for it in items_recibos if it.recibo_id]
+        if recibo_ids:
+            list(ReciboPago.objects.select_for_update().filter(id__in=recibo_ids).order_by('id'))
+
+        # Guardar valores actuales antes de restaurar (para registrar evento de reversión)
+        rentas_antes_reversion = liq.monto_rentas_cobradas
+        comision_antes_reversion = liq.monto_comision
+        g_prop_antes_reversion = liq.monto_gastos_propiedades
+        g_gen_antes_reversion = liq.monto_gastos_generales
+        neto_antes_reversion = liq.monto_neto_pagado
+        estado_antes_reversion = liq.estado
+        notas_antes_reversion = liq.notas
+
+        # Restaurar recibos exactos (si siguen activos; los anulados no se reactivan)
+        recibos_restaurados_txt = []
+        for it in items_recibos:
+            if not it.recibo_id:
+                continue
+            r_actual = ReciboPago.objects.filter(id=it.recibo_id).first()
+            if not r_actual or r_actual.estado != 'ACTIVO':
+                continue
+            ReciboPago.objects.filter(pk=it.recibo_id, estado='ACTIVO').update(
+                monto_a_mora=it.monto_a_mora_anterior,
+                monto_a_servicios=it.monto_a_servicios_anterior,
+                monto_a_renta=it.monto_a_renta_anterior,
+                monto_mora_propietario=it.monto_mora_propietario_anterior,
+                monto_mora_agencia=it.monto_mora_agencia_anterior,
+                politica_mora_aplicada=it.politica_mora_aplicada_anterior,
+                porcentaje_mora_agencia_aplicado=it.porcentaje_mora_agencia_anterior,
+            )
+            recibos_restaurados_txt.append(
+                f"Recibo #{it.recibo_id} (Mora prop: {it.monto_mora_propietario_anterior:.2f}, "
+                f"Mora ag: {it.monto_mora_agencia_anterior:.2f})"
+            )
+
+        # Restaurar liquidación exacta
+        liq.monto_rentas_cobradas = historial.monto_rentas_cobradas_anterior
+        liq.monto_comision = historial.monto_comision_anterior
+        liq.monto_gastos_propiedades = historial.monto_gastos_propiedades_anterior
+        liq.monto_gastos_generales = historial.monto_gastos_generales_anterior
+        liq.monto_neto_pagado = historial.monto_neto_pagado_anterior
+        liq.estado = historial.estado_anterior
+        liq.notas = historial.notas_anterior
+        liq.registrado_por = usuario
+        liq.save(update_fields=[
+            'monto_rentas_cobradas',
+            'monto_comision',
+            'monto_gastos_propiedades',
+            'monto_gastos_generales',
+            'monto_neto_pagado',
+            'estado',
+            'notas',
+            'registrado_por',
+        ])
+
+        ahora = timezone.now()
+        historial.revertida = True
+        historial.revertida_en = ahora
+        historial.revertida_por = usuario
+        historial.motivo_reversion = motivo_limpio
+        historial.save(update_fields=[
+            'revertida',
+            'revertida_en',
+            'revertida_por',
+            'motivo_reversion',
+        ])
+
+        ultimo_ver = (
+            HistorialLiquidacionPropietario.objects.filter(liquidacion=liq)
+            .aggregate(mx=Max('numero_version'))['mx']
+            or 0
+        )
+        evento_reversion = HistorialLiquidacionPropietario.objects.create(
+            liquidacion=liq,
+            portafolio=historial.portafolio,
+            propietario_inmueble=historial.propietario_inmueble,
+            periodo_mes=liq.periodo_mes,
+            periodo_anio=liq.periodo_anio,
+            numero_version=ultimo_ver + 1,
+            tipo_evento='REVERSION',
+            monto_rentas_cobradas_anterior=rentas_antes_reversion,
+            monto_comision_anterior=comision_antes_reversion,
+            monto_gastos_propiedades_anterior=g_prop_antes_reversion,
+            monto_gastos_generales_anterior=g_gen_antes_reversion,
+            monto_neto_pagado_anterior=neto_antes_reversion,
+            estado_anterior=estado_antes_reversion,
+            notas_anterior=notas_antes_reversion,
+            fecha_liquidacion_anterior=historial.creado_en,
+            monto_rentas_cobradas_nuevo=liq.monto_rentas_cobradas,
+            monto_comision_nuevo=liq.monto_comision,
+            monto_gastos_propiedades_nuevo=liq.monto_gastos_propiedades,
+            monto_gastos_generales_nuevo=liq.monto_gastos_generales,
+            monto_neto_pagado_nuevo=liq.monto_neto_pagado,
+            mora_propietario_anterior=historial.mora_propietario_nuevo,
+            mora_propietario_nuevo=historial.mora_propietario_anterior,
+            mora_agencia_anterior=historial.mora_agencia_nuevo,
+            mora_agencia_nuevo=historial.mora_agencia_anterior,
+            politica_aplicada=historial.politica_aplicada,
+            porcentaje_agencia_aplicado=historial.porcentaje_agencia_aplicado,
+            motivo=motivo_limpio,
+            usuario=usuario,
+        )
+
+        AuditLog.objects.create(
+            accion='EDITAR',
+            modulo='LiquidacionPropietario',
+            descripcion=(
+                f"Reversión de recálculo v{historial.numero_version} en liquidación #{liq.id} "
+                f"({historial.propietario_inmueble.nombre} {liq.periodo_mes:02d}/{liq.periodo_anio}). "
+                f"Neto restaurado: RD$ {neto_antes_reversion:,.2f} -> RD$ {liq.monto_neto_pagado:,.2f}. "
+                f"Motivo: {motivo_limpio}. Recibos restaurados: {', '.join(recibos_restaurados_txt) or 'Ninguno'}."
+            ),
+            usuario=usuario,
+            portafolio=historial.portafolio,
+        )
+
+    return {
+        'liquidacion': liq,
+        'historial_revertido': historial,
+        'evento_reversion': evento_reversion,
+    }
