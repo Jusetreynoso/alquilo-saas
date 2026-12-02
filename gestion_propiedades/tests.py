@@ -3950,6 +3950,68 @@ class RecalculoLiquidacionesMoraTests(TestCase):
         res_pdf_visible = self.client.get(f"{reverse('imprimir_liquidacion_propietario', args=[self.prop_owner_a.id])}?mes=9&anio=2026")
         self.assertIn('Versión recalculada', res_pdf_visible.content.decode('utf-8'))
 
+    def test_recalculo_noviembre_sin_borrador_previo_y_con_octubre_pagado(self):
+        from .services.recalculo_liquidacion_service import simular_recalculo_liquidaciones
+
+        # Octubre pagado (excluido)
+        f_oct = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=10, anio=2026)
+        r_oct = self._crear_recibo_historico_pre_politica(f_oct, Decimal('10500.00'), date(2026, 10, 10), backfilled=False)
+        liq_oct = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=10,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9500.00'),
+            estado='PAGADO',
+            fecha_pago=date(2026, 10, 20),
+        )
+
+        # Noviembre SIN LiquidacionPropietario guardada todavía, pero con cobro de mora
+        f_nov = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=11, anio=2026)
+        r_nov = self._crear_recibo_historico_pre_politica(f_nov, Decimal('10500.00'), date(2026, 11, 10), backfilled=True)
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        sim = simular_recalculo_liquidaciones(
+            self.portafolio_a, 2026, 10, 2026, 11, propietario_id=self.prop_owner_a.id
+        )
+        self.assertEqual(sim['totales']['elegibles_total'], 1)
+        self.assertEqual(sim['totales']['excluidas_pagadas'], 1)
+        self.assertEqual(sim['filas_elegibles'][0]['mes'], 11)
+        self.assertEqual(sim['filas_elegibles'][0]['mora_pasa_a_agencia'], Decimal('500.00'))
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 10,
+                'desde_anio': 2026,
+                'hasta_mes': 11,
+                'hasta_anio': 2026,
+                'motivo': 'Recalcular noviembre sin afectar octubre pagado',
+            },
+        )
+
+        # Octubre pagado sigue intacto
+        liq_oct.refresh_from_db()
+        r_oct.refresh_from_db()
+        self.assertEqual(liq_oct.monto_neto_pagado, Decimal('9500.00'))
+        self.assertEqual(r_oct.monto_mora_propietario, Decimal('500.00'))
+        self.assertEqual(r_oct.monto_mora_agencia, Decimal('0.00'))
+
+        # Noviembre quedó reclasificado y con su borrador PENDIENTE creado + historial
+        r_nov.refresh_from_db()
+        self.assertEqual(r_nov.monto_mora_agencia, Decimal('500.00'))
+        self.assertEqual(r_nov.monto_mora_propietario, Decimal('0.00'))
+        liq_nov = LiquidacionPropietario.objects.get(
+            propietario_inmueble=self.prop_owner_a, periodo_mes=11, periodo_anio=2026
+        )
+        self.assertEqual(liq_nov.estado, 'PENDIENTE')
+        self.assertEqual(liq_nov.monto_neto_pagado, Decimal('9000.00'))
+
 
 
 

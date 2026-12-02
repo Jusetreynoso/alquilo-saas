@@ -498,9 +498,56 @@ def _evaluar_periodo_propietario(propietario, mes, anio, liquidacion=None):
     }
 
 
+def _acumular_en_resumen_propietario(resumen_por_propietario, evaluacion):
+    prop = evaluacion['propietario']
+    prop_id = prop.id
+    if prop_id not in resumen_por_propietario:
+        resumen_por_propietario[prop_id] = {
+            'propietario': prop,
+            'politica_vigente': evaluacion['politica_vigente'],
+            'porcentaje_agencia': evaluacion['porcentaje_agencia_vigente'],
+            'cantidad_liquidaciones': 0,
+            'cantidad_con_cambios': 0,
+            'cantidad_revision_manual': 0,
+            'rentas_actual': CERO,
+            'rentas_nuevo': CERO,
+            'comision_actual': CERO,
+            'comision_nuevo': CERO,
+            'impuestos_registrados': CERO,
+            'itbis_sugerido_actual': CERO,
+            'itbis_sugerido_nuevo': CERO,
+            'mora_pasa_a_agencia': CERO,
+            'neto_actual': CERO,
+            'neto_nuevo': CERO,
+            'diferencia_neto': CERO,
+            'liquidacion_ids': [],
+        }
+
+    rp = resumen_por_propietario[prop_id]
+    rp['cantidad_liquidaciones'] += 1
+    if not evaluacion['sin_cambios']:
+        rp['cantidad_con_cambios'] += 1
+    if evaluacion['requiere_revision_manual']:
+        rp['cantidad_revision_manual'] += 1
+    rp['rentas_actual'] += evaluacion['rentas_cobradas_actual']
+    rp['rentas_nuevo'] += evaluacion['rentas_cobradas_nuevo']
+    rp['comision_actual'] += evaluacion['comision_actual']
+    rp['comision_nuevo'] += evaluacion['comision_nueva']
+    rp['impuestos_registrados'] += evaluacion['impuestos_registrados']
+    rp['itbis_sugerido_actual'] += evaluacion['itbis_sugerido_actual']
+    rp['itbis_sugerido_nuevo'] += evaluacion['itbis_sugerido_nuevo']
+    rp['mora_pasa_a_agencia'] += evaluacion['mora_pasa_a_agencia']
+    rp['neto_actual'] += evaluacion['neto_actual']
+    rp['neto_nuevo'] += evaluacion['neto_nuevo']
+    rp['diferencia_neto'] += evaluacion['diferencia_neto']
+    if evaluacion['liquidacion']:
+        rp['liquidacion_ids'].append(evaluacion['liquidacion'].id)
+
+
 def simular_recalculo_liquidaciones(portafolio, desde_anio, desde_mes, hasta_anio, hasta_mes, propietario_id=None):
     """
     Simula en modo estrictamente de solo lectura el recálculo de liquidaciones pendientes
+    (tanto borradores PENDIENTE como períodos con cobros aún sin borrador guardado)
     para un portafolio y rango de meses (opcionalmente filtrado por un propietario).
     """
     meses_lista = generar_meses_rango(desde_anio, desde_mes, hasta_anio, hasta_mes)
@@ -546,50 +593,9 @@ def simular_recalculo_liquidaciones(portafolio, desde_anio, desde_mes, hasta_ani
             liquidacion=liq,
         )
         filas_elegibles.append(evaluacion)
+        _acumular_en_resumen_propietario(resumen_por_propietario, evaluacion)
 
-        prop_id = liq.propietario_inmueble_id
-        if prop_id not in resumen_por_propietario:
-            resumen_por_propietario[prop_id] = {
-                'propietario': liq.propietario_inmueble,
-                'politica_vigente': evaluacion['politica_vigente'],
-                'porcentaje_agencia': evaluacion['porcentaje_agencia_vigente'],
-                'cantidad_liquidaciones': 0,
-                'cantidad_con_cambios': 0,
-                'cantidad_revision_manual': 0,
-                'rentas_actual': CERO,
-                'rentas_nuevo': CERO,
-                'comision_actual': CERO,
-                'comision_nuevo': CERO,
-                'impuestos_registrados': CERO,
-                'itbis_sugerido_actual': CERO,
-                'itbis_sugerido_nuevo': CERO,
-                'mora_pasa_a_agencia': CERO,
-                'neto_actual': CERO,
-                'neto_nuevo': CERO,
-                'diferencia_neto': CERO,
-                'liquidacion_ids': [],
-            }
-
-        rp = resumen_por_propietario[prop_id]
-        rp['cantidad_liquidaciones'] += 1
-        if not evaluacion['sin_cambios']:
-            rp['cantidad_con_cambios'] += 1
-        if evaluacion['requiere_revision_manual']:
-            rp['cantidad_revision_manual'] += 1
-        rp['rentas_actual'] += evaluacion['rentas_cobradas_actual']
-        rp['rentas_nuevo'] += evaluacion['rentas_cobradas_nuevo']
-        rp['comision_actual'] += evaluacion['comision_actual']
-        rp['comision_nuevo'] += evaluacion['comision_nueva']
-        rp['impuestos_registrados'] += evaluacion['impuestos_registrados']
-        rp['itbis_sugerido_actual'] += evaluacion['itbis_sugerido_actual']
-        rp['itbis_sugerido_nuevo'] += evaluacion['itbis_sugerido_nuevo']
-        rp['mora_pasa_a_agencia'] += evaluacion['mora_pasa_a_agencia']
-        rp['neto_actual'] += evaluacion['neto_actual']
-        rp['neto_nuevo'] += evaluacion['neto_nuevo']
-        rp['diferencia_neto'] += evaluacion['diferencia_neto']
-        rp['liquidacion_ids'].append(liq.id)
-
-    # Detectar si hay meses en el rango con cobros con mora pero sin borrador de liquidación creado
+    # Incluir también períodos pendientes que tienen cobros activos pero aún no tienen fila en LiquidacionPropietario
     liqs_existentes_keys = {
         (l.propietario_inmueble_id, l.periodo_anio, l.periodo_mes)
         for l in liqs_qs
@@ -608,8 +614,29 @@ def simular_recalculo_liquidaciones(portafolio, desde_anio, desde_mes, hasta_ani
             ).exists()
             if has_recibos:
                 ev_sin = _evaluar_periodo_propietario(prop_obj, mes_i, anio_i, liquidacion=None)
-                if ev_sin['mora_total_cobrada'] > CERO or ev_sin['mora_pasa_a_agencia'] != CERO:
-                    periodos_sin_liquidacion.append(ev_sin)
+                if (
+                    ev_sin['mora_total_cobrada'] > CERO
+                    or ev_sin['mora_pasa_a_agencia'] != CERO
+                    or not ev_sin['sin_cambios']
+                    or propietario_id is not None
+                ):
+                    filas_elegibles.append(ev_sin)
+                    _acumular_en_resumen_propietario(resumen_por_propietario, ev_sin)
+                    if ev_sin['mora_total_cobrada'] > CERO or ev_sin['mora_pasa_a_agencia'] != CERO:
+                        periodos_sin_liquidacion.append(ev_sin)
+
+    periodos_disponibles_propietario = []
+    if propietario_id:
+        periodos_raw = (
+            ReciboPago.objects.filter(
+                factura__contrato__propiedad__propietario_inmueble_id=propietario_id,
+                estado='ACTIVO',
+            )
+            .values_list('fecha_pago__year', 'fecha_pago__month')
+            .distinct()
+            .order_by('-fecha_pago__year', '-fecha_pago__month')
+        )
+        periodos_disponibles_propietario = [(y, m) for y, m in periodos_raw if y and m][:12]
 
     totales = {
         'elegibles_total': len(filas_elegibles),
@@ -637,6 +664,7 @@ def simular_recalculo_liquidaciones(portafolio, desde_anio, desde_mes, hasta_ani
         'filas_excluidas': filas_excluidas,
         'resumen_por_propietario': list(resumen_por_propietario.values()),
         'periodos_sin_liquidacion': periodos_sin_liquidacion,
+        'periodos_disponibles_propietario': periodos_disponibles_propietario,
         'totales': totales,
     }
 
@@ -651,6 +679,7 @@ def aplicar_recalculo_propietario(
     motivo,
     usuario,
     liquidacion_ids=None,
+    incluir_sin_borrador=True,
 ):
     """
     Aplica el recálculo de mora y liquidaciones pendientes de pago para UN propietario
@@ -683,21 +712,67 @@ def aplicar_recalculo_propietario(
             liqs_qs = liqs_qs.filter(id__in=liquidacion_ids)
 
         liqs_objetivo = []
+        periodos_con_liq = set()
+        excluidas_en_rango = 0
         for liq in liqs_qs:
             if not liquidacion_ids and (liq.periodo_anio, liq.periodo_mes) not in meses_set:
                 continue
+            periodos_con_liq.add((liq.periodo_anio, liq.periodo_mes))
             if es_liquidacion_pagada(liq):
-                raise ErrorRecalculoLiquidacion(MENSAJE_LIQUIDACION_PAGADA, codigo='LIQUIDACION_PAGADA')
+                if liquidacion_ids:
+                    raise ErrorRecalculoLiquidacion(MENSAJE_LIQUIDACION_PAGADA, codigo='LIQUIDACION_PAGADA')
+                excluidas_en_rango += 1
+                continue
             liqs_objetivo.append(liq)
 
+        propiedades = propietario.propiedades.filter(is_deleted=False)
+        prop_ids = list(propiedades.values_list('id', flat=True))
+
+        # Si hay meses en el rango con recibos activos aún sin borrador guardado, preparar borrador PENDIENTE con valores anteriores
+        sin_cambios_sin_borrador = []
+        if incluir_sin_borrador and prop_ids:
+            for anio_i, mes_i in sorted(meses_set):
+                if (anio_i, mes_i) in periodos_con_liq:
+                    continue
+                recibos_mes_qs = ReciboPago.objects.select_for_update().filter(
+                    factura__contrato__propiedad_id__in=prop_ids,
+                    fecha_pago__month=mes_i,
+                    fecha_pago__year=anio_i,
+                ).order_by('id')
+                if not recibos_mes_qs.filter(estado='ACTIVO').exists():
+                    continue
+                ev_prev = _evaluar_periodo_propietario(propietario, mes_i, anio_i, liquidacion=None)
+                if ev_prev['sin_cambios']:
+                    sin_cambios_sin_borrador.append((anio_i, mes_i))
+                    continue
+                liq_creada = LiquidacionPropietario.objects.create(
+                    propietario_inmueble=propietario,
+                    periodo_mes=mes_i,
+                    periodo_anio=anio_i,
+                    monto_rentas_cobradas=ev_prev['rentas_cobradas_actual'],
+                    monto_comision=ev_prev['comision_actual'],
+                    monto_gastos_propiedades=ev_prev['gastos_propiedades_actual'],
+                    monto_gastos_generales=ev_prev['gastos_generales_actual'],
+                    monto_neto_pagado=ev_prev['neto_actual'],
+                    estado='PENDIENTE',
+                    registrado_por=usuario,
+                )
+                liqs_objetivo.append(liq_creada)
+
         if not liqs_objetivo:
+            if sin_cambios_sin_borrador:
+                return {
+                    'recalculadas': [],
+                    'sin_cambios': [],
+                    'propietario': propietario,
+                    'portafolio': portafolio,
+                }
+            if excluidas_en_rango > 0:
+                raise ErrorRecalculoLiquidacion(MENSAJE_LIQUIDACION_PAGADA, codigo='LIQUIDACION_PAGADA')
             raise ErrorRecalculoLiquidacion(
                 "No se encontraron liquidaciones pendientes de pago para este propietario en el rango seleccionado.",
                 codigo='SIN_LIQUIDACIONES_PENDIENTES',
             )
-
-        propiedades = propietario.propiedades.filter(is_deleted=False)
-        prop_ids = list(propiedades.values_list('id', flat=True))
 
         recalculadas = []
         sin_cambios = []

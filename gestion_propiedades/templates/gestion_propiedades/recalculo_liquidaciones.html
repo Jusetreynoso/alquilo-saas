@@ -210,7 +210,15 @@
                         {% empty %}
                         <tr>
                             <td colspan="10" class="text-center text-muted py-4">
-                                No hay liquidaciones pendientes de pago en el rango seleccionado.
+                                No hay liquidaciones pendientes de pago ni cobros registrados en el rango seleccionado.
+                                {% if simulacion.periodos_disponibles_propietario %}
+                                <div class="mt-2 small text-dark">
+                                    Períodos con cobros registrados para este propietario:
+                                    {% for y_disp, m_disp in simulacion.periodos_disponibles_propietario %}
+                                        <a href="?portafolio_id={{ portafolio.id }}&propietario_id={{ propietario_id_sel }}&desde_mes={{ m_disp }}&desde_anio={{ y_disp }}&hasta_mes={{ m_disp }}&hasta_anio={{ y_disp }}" class="badge bg-primary text-decoration-none ms-1">{{ m_disp|stringformat:"02d" }}/{{ y_disp }}</a>
+                                    {% endfor %}
+                                </div>
+                                {% endif %}
                             </td>
                         </tr>
                         {% endfor %}
@@ -295,7 +303,11 @@
                             <td><strong>{{ f.propietario.nombre }}</strong></td>
                             <td>{{ f.mes|stringformat:"02d" }}/{{ f.anio }}</td>
                             <td>
-                                <span class="badge bg-warning text-dark">{{ f.liquidacion.estado }}</span>
+                                {% if f.liquidacion %}
+                                    <span class="badge bg-warning text-dark">{{ f.liquidacion.estado }}</span>
+                                {% else %}
+                                    <span class="badge bg-info text-dark">PENDIENTE (Sin borrador)</span>
+                                {% endif %}
                                 {% if f.estado_cuenta_previo %}
                                 <span class="badge bg-secondary">Estado de cuenta emitido</span>
                                 {% endif %}
