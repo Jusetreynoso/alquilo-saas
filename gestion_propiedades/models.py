@@ -1362,6 +1362,182 @@ class LiquidacionPropietario(models.Model):
         return f"Liquidación {self.propietario_inmueble.nombre} - {self.periodo_mes}/{self.periodo_anio} (${self.monto_neto_pagado})"
 
 
+class HistorialLiquidacionPropietario(models.Model):
+    TIPO_EVENTO_CHOICES = [
+        ('RECALCULO', 'Recálculo de mora'),
+        ('REVERSION', 'Reversión a versión anterior'),
+    ]
+
+    liquidacion = models.ForeignKey(
+        LiquidacionPropietario,
+        on_delete=models.CASCADE,
+        related_name='historial_versiones',
+    )
+    portafolio = models.ForeignKey(
+        Portafolio,
+        on_delete=models.CASCADE,
+        related_name='historial_liquidaciones',
+    )
+    propietario_inmueble = models.ForeignKey(
+        PropietarioInmueble,
+        on_delete=models.CASCADE,
+        related_name='historial_liquidaciones',
+    )
+    periodo_mes = models.IntegerField()
+    periodo_anio = models.IntegerField()
+    numero_version = models.PositiveIntegerField(default=1)
+    tipo_evento = models.CharField(max_length=20, choices=TIPO_EVENTO_CHOICES, default='RECALCULO')
+
+    # Snapshot de valores anteriores
+    monto_rentas_cobradas_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_comision_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_gastos_propiedades_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_gastos_generales_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_neto_pagado_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    estado_anterior = models.CharField(max_length=20, default='PENDIENTE')
+    notas_anterior = models.TextField(blank=True, null=True)
+    fecha_liquidacion_anterior = models.DateTimeField(null=True, blank=True)
+
+    # Snapshot de valores nuevos
+    monto_rentas_cobradas_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_comision_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_gastos_propiedades_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_gastos_generales_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_neto_pagado_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+
+    # Desglose de mora antes y después
+    mora_propietario_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    mora_propietario_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    mora_agencia_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    mora_agencia_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+
+    # Política y auditoría
+    politica_aplicada = models.CharField(max_length=20, default='PROPIETARIO')
+    porcentaje_agencia_aplicado = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+    motivo = models.TextField()
+    usuario = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='recalculos_liquidacion',
+    )
+    creado_en = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    # Control de reversión
+    revertida = models.BooleanField(default=False)
+    revertida_en = models.DateTimeField(null=True, blank=True)
+    revertida_por = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reversiones_liquidacion',
+    )
+    motivo_reversion = models.TextField(blank=True, default='')
+
+    # Control de marca en estado de cuenta generado/enviado
+    estado_cuenta_previo_emitido = models.BooleanField(default=False)
+    etiqueta_version = models.CharField(max_length=40, blank=True, default='')
+    mostrar_marca_al_propietario = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-creado_en', '-id']
+        indexes = [
+            models.Index(fields=['portafolio', 'periodo_anio', 'periodo_mes'], name='hist_liq_port_per_idx'),
+            models.Index(fields=['liquidacion', '-creado_en'], name='hist_liq_liq_creado_idx'),
+        ]
+
+    def __str__(self):
+        return (
+            f"Historial #{self.numero_version} ({self.tipo_evento}) - "
+            f"{self.propietario_inmueble.nombre} {self.periodo_mes:02d}/{self.periodo_anio}"
+        )
+
+
+class HistorialMoraReciboPago(models.Model):
+    historial_liquidacion = models.ForeignKey(
+        HistorialLiquidacionPropietario,
+        on_delete=models.CASCADE,
+        related_name='recibos_afectados',
+    )
+    recibo = models.ForeignKey(
+        ReciboPago,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='historial_reclasificacion_mora',
+    )
+    recibo_id_referencia = models.PositiveIntegerField()
+
+    # Valores anteriores del recibo
+    monto_a_mora_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_a_servicios_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_a_renta_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_mora_propietario_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_mora_agencia_anterior = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    politica_mora_aplicada_anterior = models.CharField(max_length=20, blank=True, default='')
+    porcentaje_mora_agencia_anterior = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+
+    # Valores nuevos del recibo
+    monto_a_mora_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_a_servicios_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_a_renta_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_mora_propietario_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    monto_mora_agencia_nuevo = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    politica_mora_aplicada_nuevo = models.CharField(max_length=20, blank=True, default='')
+    porcentaje_mora_agencia_nuevo = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+
+    fue_reconstruido = models.BooleanField(default=False)
+    requiere_revision_manual = models.BooleanField(default=False)
+    motivo_revision = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f"Recibo #{self.recibo_id_referencia} en Historial #{self.historial_liquidacion_id}"
+
+
+class RegistroEstadoCuentaLiquidacion(models.Model):
+    ACCION_CHOICES = [
+        ('GENERADO', 'Generado / Impreso'),
+        ('ENVIADO', 'Enviado / Compartido'),
+    ]
+
+    liquidacion = models.ForeignKey(
+        LiquidacionPropietario,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='registros_estado_cuenta',
+    )
+    portafolio = models.ForeignKey(
+        Portafolio,
+        on_delete=models.CASCADE,
+        related_name='registros_estado_cuenta',
+    )
+    propietario_inmueble = models.ForeignKey(
+        PropietarioInmueble,
+        on_delete=models.CASCADE,
+        related_name='registros_estado_cuenta',
+    )
+    periodo_mes = models.IntegerField()
+    periodo_anio = models.IntegerField()
+    accion = models.CharField(max_length=20, choices=ACCION_CHOICES, default='GENERADO')
+    usuario = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-creado_en', '-id']
+        indexes = [
+            models.Index(fields=['propietario_inmueble', 'periodo_anio', 'periodo_mes'], name='reg_estcta_prop_per_idx'),
+        ]
+
+    def __str__(self):
+        return f"EstadoCuenta {self.accion} - {self.propietario_inmueble.nombre} {self.periodo_mes:02d}/{self.periodo_anio}"
+
+
 class LiquidacionDepositoInquilino(models.Model):
     ESTADO_CHOICES = [
         ('DEVUELTO', 'Saldo Devuelto al Inquilino'),

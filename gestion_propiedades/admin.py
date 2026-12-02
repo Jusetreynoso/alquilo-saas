@@ -113,7 +113,17 @@ class HistorialAumentoRentaAdmin(admin.ModelAdmin):
     list_filter = ('fecha_aumento', 'creado_en')
     search_fields = ('contrato__inquilino__nombre', 'usuario__username')
 
-from .models import PublicacionMarketplace, ImagenPublicacion, RegistroProceso, PropietarioInmueble, GastoGeneralPropietario, LiquidacionPropietario
+from .models import (
+    PublicacionMarketplace,
+    ImagenPublicacion,
+    RegistroProceso,
+    PropietarioInmueble,
+    GastoGeneralPropietario,
+    LiquidacionPropietario,
+    HistorialLiquidacionPropietario,
+    HistorialMoraReciboPago,
+    RegistroEstadoCuentaLiquidacion,
+)
 
 @admin.register(PropietarioInmueble)
 class PropietarioInmuebleAdmin(admin.ModelAdmin):
@@ -160,6 +170,25 @@ class PlantillaWhatsAppAdmin(admin.ModelAdmin):
     list_display = ('tipo', 'portafolio', 'activo', 'actualizado_en')
     list_filter = ('tipo', 'activo', 'portafolio')
     search_fields = ('portafolio__nombre', 'texto')
+
+
+@admin.register(HistorialLiquidacionPropietario)
+class HistorialLiquidacionPropietarioAdmin(admin.ModelAdmin):
+    list_display = ('id', 'propietario_inmueble', 'periodo_mes', 'periodo_anio', 'numero_version', 'tipo_evento', 'monto_neto_pagado_anterior', 'monto_neto_pagado_nuevo', 'revertida', 'creado_en')
+    list_filter = ('tipo_evento', 'revertida', 'politica_aplicada', 'periodo_anio', 'periodo_mes')
+    search_fields = ('propietario_inmueble__nombre', 'motivo')
+
+
+@admin.register(HistorialMoraReciboPago)
+class HistorialMoraReciboPagoAdmin(admin.ModelAdmin):
+    list_display = ('id', 'historial_liquidacion', 'recibo_id_referencia', 'monto_a_mora_nuevo', 'monto_mora_propietario_nuevo', 'monto_mora_agencia_nuevo', 'fue_reconstruido', 'requiere_revision_manual')
+    list_filter = ('fue_reconstruido', 'requiere_revision_manual')
+
+
+@admin.register(RegistroEstadoCuentaLiquidacion)
+class RegistroEstadoCuentaLiquidacionAdmin(admin.ModelAdmin):
+    list_display = ('id', 'propietario_inmueble', 'periodo_mes', 'periodo_anio', 'accion', 'usuario', 'creado_en')
+    list_filter = ('accion', 'periodo_anio', 'periodo_mes')
 
 
 
