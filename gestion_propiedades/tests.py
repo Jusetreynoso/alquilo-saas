@@ -3287,6 +3287,666 @@ class SeguridadFase1Test(TestCase):
         call_command('check')
 
 
+class RecalculoLiquidacionesMoraTests(TestCase):
+    def setUp(self):
+        from .middleware import _thread_local
+        _thread_local.usuario = None
+
+        self.plan = PlanSaaS.objects.create(nombre='Plan Recalculo', precio_mensual=10.00, limite_propiedades=100, activo=True)
+        self.owner_a = User.objects.create_user(username='dueno_recalc_a', password='password123')
+        self.owner_b = User.objects.create_user(username='dueno_recalc_b', password='password123')
+        self.asistente_a = User.objects.create_user(username='asistente_recalc_a', password='password123')
+
+        SuscripcionCliente.objects.create(usuario=self.owner_a, plan_saas=self.plan, estado='ACTIVA')
+        SuscripcionCliente.objects.create(usuario=self.owner_b, plan_saas=self.plan, estado='ACTIVA')
+
+        self.portafolio_a = Portafolio.objects.create(nombre='Despacho Legal Alfa', propietario=self.owner_a)
+        self.portafolio_b = Portafolio.objects.create(nombre='Despacho Legal Beta', propietario=self.owner_b)
+
+        from .models import AccesoPortafolio
+        AccesoPortafolio.objects.create(portafolio=self.portafolio_a, usuario=self.asistente_a, rol='ASISTENTE')
+
+        self.prop_owner_a = PropietarioInmueble.objects.create(
+            portafolio=self.portafolio_a,
+            nombre='Propietario Uno',
+            tipo_comision='PORCENTAJE',
+            porcentaje_comision=Decimal('10.00'),
+        )
+        self.prop_owner_b = PropietarioInmueble.objects.create(
+            portafolio=self.portafolio_b,
+            nombre='Propietario Dos',
+            tipo_comision='PORCENTAJE',
+            porcentaje_comision=Decimal('10.00'),
+        )
+
+        self.propiedad_a = Propiedad.objects.create(
+            portafolio=self.portafolio_a,
+            propietario_inmueble=self.prop_owner_a,
+            nombre_o_numero='Local A-1',
+            estado='OCUPADO',
+        )
+        self.propiedad_b = Propiedad.objects.create(
+            portafolio=self.portafolio_b,
+            propietario_inmueble=self.prop_owner_b,
+            nombre_o_numero='Local B-1',
+            estado='OCUPADO',
+        )
+
+        self.inquilino_a = Inquilino.objects.create(nombre='Inquilino Uno', telefono='809-555-3100', creado_por=self.owner_a)
+        self.inquilino_b = Inquilino.objects.create(nombre='Inquilino Dos', telefono='809-555-3200', creado_por=self.owner_b)
+
+        self.contrato_a = Contrato.objects.create(
+            propiedad=self.propiedad_a,
+            inquilino=self.inquilino_a,
+            fecha_inicio=date(2026, 1, 1),
+            monto_renta=Decimal('10000.00'),
+            dia_de_pago=5,
+            porcentaje_mora=Decimal('5.00'),
+            activo=True,
+        )
+        self.contrato_b = Contrato.objects.create(
+            propiedad=self.propiedad_b,
+            inquilino=self.inquilino_b,
+            fecha_inicio=date(2026, 1, 1),
+            monto_renta=Decimal('10000.00'),
+            dia_de_pago=5,
+            porcentaje_mora=Decimal('5.00'),
+            activo=True,
+        )
+
+    def _crear_factura_con_mora(self, contrato, renta=Decimal('10000.00'), mora=Decimal('500.00'), mes=9, anio=2026):
+        factura = Factura.objects.create(
+            contrato=contrato,
+            fecha_emision=date(anio, mes, 1),
+            fecha_vencimiento=date(anio, mes, 5),
+            monto_base=renta,
+            monto_renta=renta,
+            monto_servicios=Decimal('0.00'),
+            concepto=f'Renta {mes:02d}/{anio}',
+            estado='ATRASADA' if mora > 0 else 'PENDIENTE',
+        )
+        if mora > 0:
+            CargoMora.objects.create(factura=factura, monto=mora, mes_aplicado=mes, anio_aplicado=anio)
+        return factura
+
+    def _crear_recibo_historico_pre_politica(self, factura, monto_pagado, fecha_pago, backfilled=False):
+        """Crea un ReciboPago como existía antes de configurar la política de mora."""
+        from .services.pago_service import registrar_pago_factura
+        recibo = registrar_pago_factura(
+            factura.id, monto_pagado, fecha_pago=fecha_pago, usuario=self.owner_a
+        )['recibo']
+        if backfilled:
+            # Simula registro migrado por 0047 donde todo el monto quedó en monto_a_renta
+            ReciboPago.objects.filter(pk=recibo.pk).update(
+                monto_a_mora=Decimal('0.00'),
+                monto_a_servicios=Decimal('0.00'),
+                monto_a_renta=monto_pagado,
+                monto_mora_propietario=Decimal('0.00'),
+                monto_mora_agencia=Decimal('0.00'),
+                politica_mora_aplicada='',
+                porcentaje_mora_agencia_aplicado=Decimal('0.00'),
+            )
+            recibo.refresh_from_db()
+        return recibo
+
+    def test_simulacion_no_modifica_datos(self):
+        import io
+        from django.core.management import call_command
+        from .models import HistorialLiquidacionPropietario
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=True)
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1050.00'),
+            monto_neto_pagado=Decimal('9450.00'),
+            estado='PENDIENTE',
+        )
+
+        # Cambiar política vigente a AGENCIA
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        out = io.StringIO()
+        call_command(
+            'simular_recalculo_liquidaciones',
+            portafolio_id=self.portafolio_a.id,
+            desde='2026-09',
+            hasta='2026-09',
+            stdout=out,
+        )
+        salida = out.getvalue()
+        self.assertIn('Liquidaciones elegibles (PENDIENTE): 1', salida)
+        self.assertIn('RD$ 500.00', salida)
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        res_web = self.client.get(
+            f"{reverse('simular_recalculo_liquidaciones')}?portafolio_id={self.portafolio_a.id}&desde_mes=9&desde_anio=2026&hasta_mes=9&hasta_anio=2026"
+        )
+        self.assertEqual(res_web.status_code, 200)
+        res_csv = self.client.get(
+            f"{reverse('exportar_simulacion_recalculo')}?portafolio_id={self.portafolio_a.id}&desde_mes=9&desde_anio=2026&hasta_mes=9&hasta_anio=2026&formato=csv"
+        )
+        self.assertEqual(res_csv.status_code, 200)
+        res_xlsx = self.client.get(
+            f"{reverse('exportar_simulacion_recalculo')}?portafolio_id={self.portafolio_a.id}&desde_mes=9&desde_anio=2026&hasta_mes=9&hasta_anio=2026&formato=xlsx"
+        )
+        self.assertEqual(res_xlsx.status_code, 200)
+
+        # Ningún dato fue modificado
+        recibo.refresh_from_db()
+        liq.refresh_from_db()
+        self.assertEqual(recibo.monto_a_mora, Decimal('0.00'))
+        self.assertEqual(recibo.monto_a_renta, Decimal('10500.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9450.00'))
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 0)
+
+    def test_politica_agencia_recalcula_rentas_comision_itbis_neto_y_reportes(self):
+        from .models import HistorialLiquidacionPropietario
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        # Caso histórico pre-0046 donde la mora estaba incluida en renta (comisión anterior = 1,050; neto = 9,450)
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=True)
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1050.00'),
+            monto_neto_pagado=Decimal('9450.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        res = self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Aplicar política de mora de la agencia al mes de septiembre',
+            },
+            follow=True,
+        )
+        self.assertEqual(res.status_code, 200)
+
+        liq.refresh_from_db()
+        recibo.refresh_from_db()
+        # Mora sale de rentas cobradas y comisión se recalcula solo sobre alquiler puro (10,000 -> 1,000)
+        self.assertEqual(recibo.monto_a_mora, Decimal('500.00'))
+        self.assertEqual(recibo.monto_a_renta, Decimal('10000.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('500.00'))
+        self.assertEqual(recibo.monto_mora_propietario, Decimal('0.00'))
+        self.assertEqual(recibo.monto_mora_agencia + recibo.monto_mora_propietario, recibo.monto_a_mora)
+
+        self.assertEqual(liq.monto_rentas_cobradas, Decimal('10000.00'))
+        self.assertEqual(liq.monto_comision, Decimal('1000.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9000.00'))
+
+        # Historial y AuditLog
+        hist = HistorialLiquidacionPropietario.objects.get(liquidacion=liq)
+        self.assertEqual(hist.monto_neto_pagado_anterior, Decimal('9450.00'))
+        self.assertEqual(hist.monto_neto_pagado_nuevo, Decimal('9000.00'))
+        self.assertEqual(hist.mora_agencia_nuevo, Decimal('500.00'))
+        self.assertTrue(AuditLog.objects.filter(modulo='LiquidacionPropietario', portafolio=self.portafolio_a).exists())
+
+        # ITBIS sugerido 18% en reporte_propietario usa solo alquiler puro (10,000 -> 1,800)
+        res_rep = self.client.get(f"{reverse('reporte_propietario')}?propietario_id={self.prop_owner_a.id}&mes=9&anio=2026")
+        self.assertEqual(res_rep.context['base_renta_sugerida'], Decimal('10000.00'))
+        self.assertEqual(res_rep.context['itbis_18_calculado'], Decimal('1800.00'))
+
+        # Reportes del mes original (septiembre 2026) muestran Cargos por mora como ingreso de agencia
+        res_fin = self.client.get(f"{reverse('reporte_financiero')}?mes=9&anio=2026&portafolio_id={self.portafolio_a.id}")
+        self.assertEqual(res_fin.context['total_mora_agencia'], Decimal('500.00'))
+        self.assertEqual(res_fin.context['total_ingresos_propietario'], Decimal('10000.00'))
+
+        res_mov = self.client.get(
+            f"{reverse('reporte_movimientos_detallados')}?fecha_inicio=2026-09-01&fecha_fin=2026-09-30&portafolio_id={self.portafolio_a.id}"
+        )
+        self.assertEqual(res_mov.context['total_ingresos_mora_agencia'], Decimal('500.00'))
+        self.assertTrue(any('Cargos por mora' in m['concepto'] for m in res_mov.context['movimientos']))
+
+    def test_politica_compartida_60_40_redondeo_y_cuadre(self):
+        f1 = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('333.33'), mes=8, anio=2026)
+        r1 = self._crear_recibo_historico_pre_politica(f1, Decimal('10333.33'), date(2026, 8, 10), backfilled=False)
+        liq_aug = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=8,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10333.33'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9333.33'),
+            estado='PENDIENTE',
+        )
+
+        f2 = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('100.01'), mes=9, anio=2026)
+        r2 = self._crear_recibo_historico_pre_politica(f2, Decimal('10100.01'), date(2026, 9, 10), backfilled=False)
+        liq_sep = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10100.01'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9100.01'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'COMPARTIDA'
+        self.portafolio_a.porcentaje_mora_agencia = Decimal('60.00')
+        self.portafolio_a.save()
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 8,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Ajuste política compartida 60/40',
+            },
+        )
+
+        r1.refresh_from_db()
+        r2.refresh_from_db()
+        liq_aug.refresh_from_db()
+        liq_sep.refresh_from_db()
+
+        # 333.33 * 60% = 200.00 agencia; 133.33 propietario (cuadre exacto = 333.33)
+        self.assertEqual(r1.monto_mora_agencia, Decimal('200.00'))
+        self.assertEqual(r1.monto_mora_propietario, Decimal('133.33'))
+        self.assertEqual(r1.monto_mora_agencia + r1.monto_mora_propietario, r1.monto_a_mora)
+        self.assertEqual(liq_aug.monto_neto_pagado, Decimal('9133.33'))
+
+        # 100.01 * 60% = 60.01 agencia; 40.00 propietario (cuadre exacto = 100.01)
+        self.assertEqual(r2.monto_mora_agencia, Decimal('60.01'))
+        self.assertEqual(r2.monto_mora_propietario, Decimal('40.00'))
+        self.assertEqual(r2.monto_mora_agencia + r2.monto_mora_propietario, r2.monto_a_mora)
+        self.assertEqual(liq_sep.monto_neto_pagado, Decimal('9040.00'))
+
+    def test_liquidacion_pagada_o_con_transferencia_es_rechazada(self):
+        from django.contrib.messages import get_messages
+        from .models import HistorialLiquidacionPropietario
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=False)
+        liq_pagada = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9500.00'),
+            estado='PAGADO',
+            fecha_pago=date(2026, 9, 20),
+            referencia_transaccion='TXN-0099',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        res = self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'liquidacion_ids': [liq_pagada.id],
+                'motivo': 'Intento sobre liquidación pagada',
+            },
+            follow=True,
+        )
+        mensajes = ' '.join(str(m) for m in get_messages(res.wsgi_request))
+        self.assertIn('Esta liquidación ya fue pagada al propietario y no se puede recalcular', mensajes)
+
+        liq_pagada.refresh_from_db()
+        recibo.refresh_from_db()
+        self.assertEqual(liq_pagada.monto_neto_pagado, Decimal('9500.00'))
+        self.assertEqual(recibo.monto_mora_propietario, Decimal('500.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 0)
+
+        # También rechazar si tiene estado PENDIENTE pero ya tiene referencia/fecha de transferencia
+        liq_pagada.estado = 'PENDIENTE'
+        liq_pagada.save(update_fields=['estado'])
+        res2 = self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'liquidacion_ids': [liq_pagada.id],
+                'motivo': 'Intento sobre liquidación con transferencia',
+            },
+            follow=True,
+        )
+        mensajes2 = ' '.join(str(m) for m in get_messages(res2.wsgi_request))
+        self.assertIn('Esta liquidación ya fue pagada al propietario y no se puede recalcular', mensajes2)
+
+    def test_mora_exonerada_y_pagos_anulados_no_generan_mora(self):
+        from .services.pago_service import registrar_pago_factura, anular_pago_recibo
+        from .services.recalculo_liquidacion_service import simular_recalculo_liquidaciones
+
+        # Factura 1: mora exonerada
+        f1 = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        f1.moras.all().delete()
+        f1.mora_exonerada = True
+        f1.save()
+        r1 = registrar_pago_factura(f1.id, Decimal('10000.00'), fecha_pago=date(2026, 9, 10), usuario=self.owner_a)['recibo']
+
+        # Factura 2: pago con mora anulado
+        f2 = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        r2_anulado = registrar_pago_factura(f2.id, Decimal('10500.00'), fecha_pago=date(2026, 9, 11), usuario=self.owner_a)['recibo']
+        anular_pago_recibo(r2_anulado.id, usuario=self.owner_a, motivo='Pago duplicado', destino_excedente='REVERTIR')
+
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10000.00'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9000.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        sim = simular_recalculo_liquidaciones(self.portafolio_a, 2026, 9, 2026, 9)
+        self.assertEqual(sim['totales']['mora_pasa_a_agencia'], Decimal('0.00'))
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Verificar exonerada y anulados',
+            },
+        )
+        r1.refresh_from_db()
+        r2_anulado.refresh_from_db()
+        liq.refresh_from_db()
+        self.assertEqual(r1.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(r1.monto_mora_propietario, Decimal('0.00'))
+        self.assertEqual(r2_anulado.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(r2_anulado.monto_mora_propietario, Decimal('0.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9000.00'))
+
+    def test_abono_parcial_reclasifica_solo_mora_efectivamente_pagada(self):
+        from .services.recalculo_liquidacion_service import simular_recalculo_liquidaciones
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('1000.00'), mes=9, anio=2026)
+        # Abono parcial histórico de RD$ 400.00 sobre mora de RD$ 1,000.00
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('400.00'), date(2026, 9, 10), backfilled=True)
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('400.00'),
+            monto_comision=Decimal('40.00'),
+            monto_neto_pagado=Decimal('360.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'COMPARTIDA'
+        self.portafolio_a.porcentaje_mora_agencia = Decimal('60.00')
+        self.portafolio_a.save()
+
+        # Simulación marca "revisar manualmente" por reconstrucción parcial histórica
+        sim = simular_recalculo_liquidaciones(self.portafolio_a, 2026, 9, 2026, 9)
+        fila = sim['filas_elegibles'][0]
+        self.assertTrue(fila['requiere_revision_manual'])
+        self.assertEqual(fila['mora_pasa_a_agencia'], Decimal('240.00'))
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Reclasificar abono parcial de mora',
+            },
+        )
+        recibo.refresh_from_db()
+        liq.refresh_from_db()
+        self.assertEqual(recibo.monto_a_mora, Decimal('400.00'))
+        self.assertEqual(recibo.monto_a_renta, Decimal('0.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('240.00'))
+        self.assertEqual(recibo.monto_mora_propietario, Decimal('160.00'))
+        self.assertEqual(recibo.monto_mora_agencia + recibo.monto_mora_propietario, Decimal('400.00'))
+        self.assertEqual(liq.monto_rentas_cobradas, Decimal('160.00'))
+        self.assertEqual(liq.monto_comision, Decimal('0.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('160.00'))
+
+    def test_idempotencia_y_recibos_inquilino_intactos(self):
+        from .models import HistorialLiquidacionPropietario, HistorialMoraReciboPago
+        from .whatsapp_links import generar_token_recibo
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=False)
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9500.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        payload = {
+            'portafolio_id': self.portafolio_a.id,
+            'desde_mes': 9,
+            'desde_anio': 2026,
+            'hasta_mes': 9,
+            'hasta_anio': 2026,
+            'motivo': 'Primera corrida de recálculo',
+        }
+        self.client.post(reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]), payload)
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 1)
+        self.assertEqual(HistorialMoraReciboPago.objects.count(), 1)
+
+        # Segunda corrida con la misma política: idempotente, no duplica historial ni cambia montos
+        self.client.post(reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]), payload)
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 1)
+        self.assertEqual(HistorialMoraReciboPago.objects.count(), 1)
+
+        recibo.refresh_from_db()
+        liq.refresh_from_db()
+        self.assertEqual(recibo.monto_pagado, Decimal('10500.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9000.00'))
+
+        # Recibo del inquilino (impresión y link público) conserva montos intactos
+        res_rec = self.client.get(reverse('imprimir_recibo', args=[recibo.id]))
+        self.assertEqual(res_rec.status_code, 200)
+        self.assertIn('10,500.00', res_rec.content.decode('utf-8'))
+        self.assertIn('500.00', res_rec.content.decode('utf-8'))
+
+        token = generar_token_recibo(recibo.id)
+        res_pub = self.client.get(reverse('ver_recibo_publico', args=[token]))
+        self.assertEqual(res_pub.status_code, 200)
+        self.assertIn('10,500.00', res_pub.content.decode('utf-8'))
+
+    def test_reversion_restaura_version_anterior_exacta_y_bloquea_si_pagada(self):
+        from .models import HistorialLiquidacionPropietario
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        recibo = self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=True)
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1050.00'),
+            monto_neto_pagado=Decimal('9450.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Recálculo antes de revertir',
+            },
+        )
+        liq.refresh_from_db()
+        recibo.refresh_from_db()
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9000.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('500.00'))
+
+        hist = HistorialLiquidacionPropietario.objects.get(liquidacion=liq, tipo_evento='RECALCULO')
+
+        # Revertir mientras sigue sin pagar
+        res_rev = self.client.post(
+            reverse('revertir_recalculo_liquidacion', args=[hist.id]),
+            {'motivo': 'El dueño decidió mantener la versión original'},
+            follow=True,
+        )
+        self.assertEqual(res_rev.status_code, 200)
+
+        liq.refresh_from_db()
+        recibo.refresh_from_db()
+        hist.refresh_from_db()
+        self.assertEqual(liq.monto_rentas_cobradas, Decimal('10500.00'))
+        self.assertEqual(liq.monto_comision, Decimal('1050.00'))
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9450.00'))
+        self.assertEqual(recibo.monto_a_mora, Decimal('0.00'))
+        self.assertEqual(recibo.monto_a_renta, Decimal('10500.00'))
+        self.assertEqual(recibo.monto_mora_agencia, Decimal('0.00'))
+        self.assertTrue(hist.revertida)
+        self.assertTrue(
+            HistorialLiquidacionPropietario.objects.filter(liquidacion=liq, tipo_evento='REVERSION').exists()
+        )
+
+        # Recalcular nuevamente, marcar PAGADO y verificar que la reversión queda bloqueada
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {
+                'portafolio_id': self.portafolio_a.id,
+                'desde_mes': 9,
+                'desde_anio': 2026,
+                'hasta_mes': 9,
+                'hasta_anio': 2026,
+                'motivo': 'Segundo recálculo',
+            },
+        )
+        hist2 = HistorialLiquidacionPropietario.objects.filter(liquidacion=liq, tipo_evento='RECALCULO', revertida=False).first()
+        liq.refresh_from_db()
+        liq.estado = 'PAGADO'
+        liq.fecha_pago = date(2026, 9, 25)
+        liq.save()
+
+        self.client.post(
+            reverse('revertir_recalculo_liquidacion', args=[hist2.id]),
+            {'motivo': 'Intento después de pagada'},
+        )
+        hist2.refresh_from_db()
+        liq.refresh_from_db()
+        self.assertFalse(hist2.revertida)
+        self.assertEqual(liq.monto_neto_pagado, Decimal('9000.00'))
+
+    def test_aislamiento_multitenant_rbac_y_marca_version_recalculada(self):
+        from .models import HistorialLiquidacionPropietario
+
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('10000.00'), Decimal('500.00'), mes=9, anio=2026)
+        self._crear_recibo_historico_pre_politica(f, Decimal('10500.00'), date(2026, 9, 10), backfilled=False)
+        liq_a = LiquidacionPropietario.objects.create(
+            propietario_inmueble=self.prop_owner_a,
+            periodo_mes=9,
+            periodo_anio=2026,
+            monto_rentas_cobradas=Decimal('10500.00'),
+            monto_comision=Decimal('1000.00'),
+            monto_neto_pagado=Decimal('9500.00'),
+            estado='PENDIENTE',
+        )
+
+        self.portafolio_a.destino_mora = 'AGENCIA'
+        self.portafolio_a.save()
+
+        # Dueño de agencia B no puede ver ni afectar liquidaciones de agencia A
+        self.client.login(username='dueno_recalc_b', password='password123')
+        res_b_sim = self.client.get(f"{reverse('simular_recalculo_liquidaciones')}?portafolio_id={self.portafolio_a.id}")
+        self.assertEqual(res_b_sim.status_code, 404)
+        res_b_post = self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {'portafolio_id': self.portafolio_a.id, 'desde_mes': 9, 'desde_anio': 2026, 'hasta_mes': 9, 'hasta_anio': 2026, 'motivo': 'Intruso'},
+        )
+        self.assertEqual(res_b_post.status_code, 404)
+
+        # Asistente de agencia A no puede confirmar recálculo
+        self.client.login(username='asistente_recalc_a', password='password123')
+        res_asist = self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {'portafolio_id': self.portafolio_a.id, 'desde_mes': 9, 'desde_anio': 2026, 'hasta_mes': 9, 'hasta_anio': 2026, 'motivo': 'Asistente'},
+        )
+        self.assertEqual(res_asist.status_code, 302)
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 0)
+
+        # Dueño de agencia A genera primero el estado de cuenta antes del recálculo
+        self.client.login(username='dueno_recalc_a', password='password123')
+        self.client.get(f"{reverse('imprimir_liquidacion_propietario', args=[self.prop_owner_a.id])}?mes=9&anio=2026")
+
+        # Confirmación sin motivo es rechazada
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {'portafolio_id': self.portafolio_a.id, 'desde_mes': 9, 'desde_anio': 2026, 'hasta_mes': 9, 'hasta_anio': 2026, 'motivo': ''},
+        )
+        self.assertEqual(HistorialLiquidacionPropietario.objects.count(), 0)
+
+        # Confirmación con motivo crea marca 'versión recalculada' oculta por defecto al propietario
+        self.client.post(
+            reverse('aplicar_recalculo_propietario', args=[self.prop_owner_a.id]),
+            {'portafolio_id': self.portafolio_a.id, 'desde_mes': 9, 'desde_anio': 2026, 'hasta_mes': 9, 'hasta_anio': 2026, 'motivo': 'Corrección aprobada'},
+        )
+        hist = HistorialLiquidacionPropietario.objects.get(liquidacion=liq_a)
+        self.assertTrue(hist.estado_cuenta_previo_emitido)
+        self.assertEqual(hist.etiqueta_version, 'versión recalculada')
+        self.assertFalse(hist.mostrar_marca_al_propietario)
+
+        # En el PDF al vuelo NO aparece la marca mientras no se active
+        res_pdf_oculto = self.client.get(f"{reverse('imprimir_liquidacion_propietario', args=[self.prop_owner_a.id])}?mes=9&anio=2026")
+        self.assertNotIn('Versión recalculada', res_pdf_oculto.content.decode('utf-8'))
+
+        # La agencia activa la visibilidad -> ahora sí aparece en el PDF
+        self.client.post(reverse('toggle_visibilidad_marca_recalculada', args=[hist.id]))
+        res_pdf_visible = self.client.get(f"{reverse('imprimir_liquidacion_propietario', args=[self.prop_owner_a.id])}?mes=9&anio=2026")
+        self.assertIn('Versión recalculada', res_pdf_visible.content.decode('utf-8'))
+
+
 
 
 
