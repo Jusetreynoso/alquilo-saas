@@ -1,7 +1,10 @@
 {% extends 'gestion_propiedades/base.html' %}
 {% load static %}
 
-{% block content %}
+{% block titulo %}{{ titulo_pagina }}{% endblock %}
+{% block encabezado %}🔄 Simulación y Recálculo de Liquidaciones{% endblock %}
+
+{% block contenido %}
 <div class="container-fluid py-3">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
         <div>
@@ -344,11 +347,20 @@
 
     {% if simulacion.periodos_sin_liquidacion %}
     <div class="alert alert-info shadow-sm mb-4">
-        <h6 class="fw-bold mb-1">ℹ️ Períodos con cobros de mora que aún no tienen borrador de liquidación</h6>
-        <p class="small mb-2">Estos meses aún no tienen liquidación generada; al consultarlos en Liquidación de Propietario tomarán la política de sus recibos registrados.</p>
+        <h6 class="fw-bold mb-1">ℹ️ Períodos con cobros de mora que aún no tienen borrador de liquidación guardado</h6>
+        <p class="small mb-2">
+            Estos meses tienen pagos con mora registrados antes del cambio de política pero aún no tienen un borrador en <strong>Liquidación de Propietario</strong>.
+            Si deseas incluirlos en el recálculo, ábrelos para guardar su borrador o revísalos directamente:
+        </p>
         <ul class="small mb-0">
             {% for p in simulacion.periodos_sin_liquidacion %}
-            <li>{{ p.propietario.nombre }} — {{ p.mes|stringformat:"02d" }}/{{ p.anio }}: Mora cobrada RD$ {{ p.mora_total_cobrada|dinero }} (Pasa a agencia: RD$ {{ p.mora_pasa_a_agencia|dinero }})</li>
+            <li class="mb-1">
+                <strong>{{ p.propietario.nombre }}</strong> — {{ p.mes|stringformat:"02d" }}/{{ p.anio }}:
+                Mora cobrada RD$ {{ p.mora_total_cobrada|dinero }} (Pasa a agencia: RD$ {{ p.mora_pasa_a_agencia|dinero }})
+                <a href="{% url 'reporte_propietario' %}?portafolio_id={{ portafolio.id }}&propietario_id={{ p.propietario.id }}&mes={{ p.mes }}&anio={{ p.anio }}" class="btn btn-xs btn-outline-primary py-0 px-2 ms-2" style="font-size: 0.78rem;">
+                    Ver / Guardar Borrador →
+                </a>
+            </li>
             {% endfor %}
         </ul>
     </div>

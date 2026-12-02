@@ -3427,6 +3427,10 @@ class RecalculoLiquidacionesMoraTests(TestCase):
             f"{reverse('simular_recalculo_liquidaciones')}?portafolio_id={self.portafolio_a.id}&desde_mes=9&desde_anio=2026&hasta_mes=9&hasta_anio=2026"
         )
         self.assertEqual(res_web.status_code, 200)
+        html_web = res_web.content.decode('utf-8')
+        self.assertIn('Simulación y Recálculo de Liquidaciones Pendientes', html_web)
+        self.assertIn('Resumen por Propietario', html_web)
+        self.assertIn('Propietario Uno', html_web)
         res_csv = self.client.get(
             f"{reverse('exportar_simulacion_recalculo')}?portafolio_id={self.portafolio_a.id}&desde_mes=9&desde_anio=2026&hasta_mes=9&hasta_anio=2026&formato=csv"
         )
