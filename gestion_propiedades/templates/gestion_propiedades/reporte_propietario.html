@@ -240,6 +240,16 @@
                         <div>
                             <span class="badge bg-warning text-dark fs-6 px-3 py-1 mb-1">📝 BORRADOR PENDIENTE DE PAGO</span>
                             <h5 class="fw-bold mb-0 text-dark">Borrador Guardado: RD${{ liquidacion_existente.monto_neto_pagado|dinero }}</h5>
+                            {% if historial_liquidacion_reciente %}
+                            <div class="small text-secondary mt-1">
+                                {% if historial_liquidacion_reciente.etiqueta_version %}
+                                <span class="badge bg-info text-dark">{{ historial_liquidacion_reciente.etiqueta_version }} ({{ historial_liquidacion_reciente.creado_en|date:"d/m/Y H:i" }})</span>
+                                {% else %}
+                                <span class="badge bg-light text-dark border">Recalculada el {{ historial_liquidacion_reciente.creado_en|date:"d/m/Y H:i" }}</span>
+                                {% endif %}
+                                — Anterior: RD${{ historial_liquidacion_reciente.monto_neto_pagado_anterior|dinero }} | Motivo: {{ historial_liquidacion_reciente.motivo }}
+                            </div>
+                            {% endif %}
                             {% if diferencia_borrador %}
                             <div class="alert alert-danger py-2 px-3 mt-2 mb-0 small">
                                 <strong>⚠️ Atención:</strong> El cálculo actual del período difiere del borrador guardado:

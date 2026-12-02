@@ -147,6 +147,7 @@
                             <th class="text-end">Mora a Agencia</th>
                             <th class="text-end">Neto a Transferir<br><small class="text-muted">Actual → Nuevo</small></th>
                             <th class="text-end">Diferencia Neto</th>
+                            <th class="text-center">Confirmar por Propietario</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -187,10 +188,19 @@
                             <td class="text-end fw-bold {% if rp.diferencia_neto < 0 %}text-danger{% elif rp.diferencia_neto > 0 %}text-success{% endif %}">
                                 RD$ {{ rp.diferencia_neto|dinero }}
                             </td>
+                            <td class="text-center">
+                                {% if rp.cantidad_con_cambios > 0 %}
+                                <button type="button" class="btn btn-sm btn-success fw-bold" data-bs-toggle="modal" data-bs-target="#modalConfirmarProp{{ rp.propietario.id }}">
+                                    ✅ Aplicar Recálculo
+                                </button>
+                                {% else %}
+                                <span class="badge bg-light text-muted border">Al día</span>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="9" class="text-center text-muted py-4">
+                            <td colspan="10" class="text-center text-muted py-4">
                                 No hay liquidaciones pendientes de pago en el rango seleccionado.
                             </td>
                         </tr>
@@ -200,6 +210,53 @@
             </div>
         </div>
     </div>
+
+    {% for rp in simulacion.resumen_por_propietario %}
+    {% if rp.cantidad_con_cambios > 0 %}
+    <div class="modal fade" id="modalConfirmarProp{{ rp.propietario.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST" action="{% url 'aplicar_recalculo_propietario' rp.propietario.id %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="portafolio_id" value="{{ portafolio.id }}">
+                    <input type="hidden" name="desde_mes" value="{{ desde_mes }}">
+                    <input type="hidden" name="desde_anio" value="{{ desde_anio }}">
+                    <input type="hidden" name="hasta_mes" value="{{ hasta_mes }}">
+                    <input type="hidden" name="hasta_anio" value="{{ hasta_anio }}">
+                    {% if propietario_id_sel %}
+                    <input type="hidden" name="propietario_id" value="{{ propietario_id_sel }}">
+                    {% endif %}
+                    {% for lid in rp.liquidacion_ids %}
+                    <input type="hidden" name="liquidacion_ids" value="{{ lid }}">
+                    {% endfor %}
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold">Confirmar Recálculo — {{ rp.propietario.nombre }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="small text-muted">
+                            Se recalcularán únicamente las liquidaciones pendientes de pago de este propietario ({{ rp.cantidad_con_cambios }} período(s)).
+                            La versión anterior quedará guardada y podrá revertirse mientras no se pague.
+                        </p>
+                        <div class="alert alert-light border small">
+                            <div><strong>Mora que pasa a agencia:</strong> RD$ {{ rp.mora_pasa_a_agencia|dinero }}</div>
+                            <div><strong>Neto anterior → nuevo:</strong> RD$ {{ rp.neto_actual|dinero }} → RD$ {{ rp.neto_nuevo|dinero }}</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Motivo obligatorio</label>
+                            <textarea name="motivo" class="form-control" rows="2" required minlength="3" placeholder="Ej: Aplicar política de mora de la agencia a meses pendientes de pago"></textarea>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="submit" class="btn btn-success fw-bold">Confirmar y Aplicar</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+    {% endfor %}
 
     <!-- Detalle por Propietario y Mes -->
     <div class="card border-0 shadow-sm mb-4">
@@ -326,6 +383,73 @@
                         {% empty %}
                         <tr>
                             <td colspan="8" class="text-center text-muted py-3">No hay liquidaciones pagadas excluidas en este rango.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Historial de Versiones y Recálculos -->
+    <div class="card border-0 shadow-sm mt-4">
+        <div class="card-header bg-white py-3">
+            <h5 class="fw-bold mb-0">🕘 Historial de Versiones Guardadas</h5>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Fecha / Versión</th>
+                            <th>Propietario</th>
+                            <th>Período</th>
+                            <th>Evento</th>
+                            <th class="text-end">Neto Anterior → Nuevo</th>
+                            <th>Motivo / Usuario</th>
+                            <th>Estado de Cuenta</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for h in historial_reciente %}
+                        <tr>
+                            <td>
+                                <div class="small fw-bold">{{ h.creado_en|date:"d/m/Y H:i" }}</div>
+                                <span class="badge bg-light text-dark border">v{{ h.numero_version }}</span>
+                                {% if h.etiqueta_version %}
+                                <span class="badge bg-info text-dark">{{ h.etiqueta_version }}</span>
+                                {% endif %}
+                                {% if h.revertida %}
+                                <span class="badge bg-secondary">Revertida</span>
+                                {% endif %}
+                            </td>
+                            <td><strong>{{ h.propietario_inmueble.nombre }}</strong></td>
+                            <td>{{ h.periodo_mes|stringformat:"02d" }}/{{ h.periodo_anio }}</td>
+                            <td><span class="badge bg-primary-subtle text-dark border">{{ h.get_tipo_evento_display }}</span></td>
+                            <td class="text-end">
+                                <span class="text-muted small">RD$ {{ h.monto_neto_pagado_anterior|dinero }}</span> →
+                                <strong>RD$ {{ h.monto_neto_pagado_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="small">
+                                <div>{{ h.motivo }}</div>
+                                <span class="text-muted">Por: {{ h.usuario.username|default:"Sistema" }}</span>
+                            </td>
+                            <td>
+                                {% if h.estado_cuenta_previo_emitido and not h.revertida and h.tipo_evento == 'RECALCULO' %}
+                                <form method="POST" action="{% url 'toggle_visibilidad_marca_recalculada' h.id %}" class="d-inline">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm {% if h.mostrar_marca_al_propietario %}btn-info{% else %}btn-outline-secondary{% endif %}">
+                                        {% if h.mostrar_marca_al_propietario %}Visible al propietario (Ocultar){% else %}Oculta al propietario (Mostrar){% endif %}
+                                    </button>
+                                </form>
+                                {% else %}
+                                <span class="text-muted small">---</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="7" class="text-center text-muted py-3">Aún no se han realizado recálculos en esta agencia.</td>
                         </tr>
                         {% endfor %}
                     </tbody>

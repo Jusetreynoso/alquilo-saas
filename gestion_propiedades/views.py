@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 import logging
 import os
 from django.conf import settings
-from .models import Portafolio, Propiedad, Factura, CargoMora, ReciboPago, Contrato, SolicitudAlquiler, MantenimientoUnidad, Inquilino, PlanSaaS, SuscripcionCliente, AuditLog, GastoProgramado, RegistroProceso, PropietarioInmueble, GastoGeneralPropietario, LiquidacionPropietario, LiquidacionDepositoInquilino, HistorialPrecioPropiedad, CargoAdicionalContrato, DetalleFacturaServicio, RecordatorioPagoPropietario
+from .models import Portafolio, Propiedad, Factura, CargoMora, ReciboPago, Contrato, SolicitudAlquiler, MantenimientoUnidad, Inquilino, PlanSaaS, SuscripcionCliente, AuditLog, GastoProgramado, RegistroProceso, PropietarioInmueble, GastoGeneralPropietario, LiquidacionPropietario, LiquidacionDepositoInquilino, HistorialPrecioPropiedad, CargoAdicionalContrato, DetalleFacturaServicio, RecordatorioPagoPropietario, HistorialLiquidacionPropietario, RegistroEstadoCuentaLiquidacion
 from .forms import NuevoClienteSaaSForm, EditarSuscripcionForm, PropiedadForm, ContratoForm, InquilinoForm, MantenimientoForm, PlanSaaSForm, PropietarioInmuebleForm, GastoGeneralPropietarioForm, LiquidacionPropietarioForm, LiquidacionDepositoForm, HistorialPrecioForm, FacturaManualForm, CargoAdicionalContratoForm, RecordatorioPagoPropietarioForm
 from .utils import obtener_nombre_mes, obtener_url_segura, redireccion_segura
 import calendar
@@ -4684,6 +4684,7 @@ def reporte_propietario(request):
     # Verificar si ya existe liquidación registrada para este propietario y periodo
     liquidacion_existente = None
     diferencia_borrador = None
+    historial_liquidacion_reciente = None
     whatsapp_liquidacion_url = None
     mensaje_whatsapp_liquidacion = None
     if propietario_seleccionado:
@@ -4692,6 +4693,12 @@ def reporte_propietario(request):
             periodo_mes=mes,
             periodo_anio=anio
         ).first()
+        if liquidacion_existente:
+            historial_liquidacion_reciente = HistorialLiquidacionPropietario.objects.filter(
+                liquidacion=liquidacion_existente,
+                revertida=False,
+                tipo_evento='RECALCULO',
+            ).first()
         if liquidacion_existente and liquidacion_existente.estado == 'PENDIENTE' and resumen_liq:
             diferencia_borrador = evaluar_diferencia_borrador(liquidacion_existente, resumen_liq)
 
@@ -4760,6 +4767,7 @@ def reporte_propietario(request):
         'neto_a_liquidar_mes': neto_a_liquidar_mes if 'neto_a_liquidar_mes' in locals() else decimal.Decimal('0.00'),
         'neto_a_liquidar': neto_a_liquidar,
         'liquidacion_existente': liquidacion_existente,
+        'historial_liquidacion_reciente': historial_liquidacion_reciente,
         'whatsapp_liquidacion_url': whatsapp_liquidacion_url,
         'mensaje_whatsapp_liquidacion': mensaje_whatsapp_liquidacion,
         'fecha_generacion': timezone.now(),
@@ -4803,13 +4811,11 @@ def procesar_liquidacion_propietario(request, propietario_id):
         if estado_destino not in ('PENDIENTE', 'PAGADO'):
             estado_destino = 'PAGADO'
 
-        # Las liquidaciones ya cerradas/pagadas no se recalculan
-        if liq_existente and liq_existente.estado == 'PAGADO':
+        # Las liquidaciones ya cerradas/pagadas o con transferencia registrada no se recalculan
+        from .services.recalculo_liquidacion_service import es_liquidacion_pagada, MENSAJE_LIQUIDACION_PAGADA
+        if liq_existente and es_liquidacion_pagada(liq_existente):
             if request.POST.get('accion_liquidacion') == 'recalcular':
-                messages.error(
-                    request,
-                    f'La liquidación de {obtener_nombre_mes(mes)} {anio} para {propietario.nombre} ya está cerrada/pagada y no se puede recalcular.'
-                )
+                messages.error(request, MENSAJE_LIQUIDACION_PAGADA)
                 return redirect(redirect_url)
 
             liq_existente.fecha_pago = fecha_pago_val
@@ -4984,6 +4990,13 @@ def simular_recalculo_liquidaciones_view(request):
     meses_opciones = [(i, obtener_nombre_mes(i)) for i in range(1, 13)]
     anios_opciones = list(range(hoy.year - 3, hoy.year + 2))
 
+    historial_qs = HistorialLiquidacionPropietario.objects.filter(
+        portafolio=portafolio,
+    ).select_related('propietario_inmueble', 'liquidacion', 'usuario', 'revertida_por')
+    if params['propietario_id']:
+        historial_qs = historial_qs.filter(propietario_inmueble_id=params['propietario_id'])
+    historial_reciente = list(historial_qs[:50])
+
     context = {
         'titulo_pagina': 'Simulación y Recálculo de Liquidaciones',
         'portafolios': portafolios,
@@ -4997,6 +5010,7 @@ def simular_recalculo_liquidaciones_view(request):
         'meses_opciones': meses_opciones,
         'anios_opciones': anios_opciones,
         'simulacion': simulacion,
+        'historial_reciente': historial_reciente,
     }
     return render(request, 'gestion_propiedades/recalculo_liquidaciones.html', context)
 
@@ -5042,6 +5056,135 @@ def exportar_simulacion_recalculo(request):
     )
     resp['Content-Disposition'] = f'attachment; filename="Simulacion_Recalculo_{rango_tag}.xlsx"'
     return resp
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
+def aplicar_recalculo_propietario_view(request, propietario_id):
+    """
+    Aplica y confirma el recálculo de liquidaciones pendientes para UN propietario,
+    exigiendo motivo obligatorio y validando que ninguna liquidación seleccionada esté pagada.
+    Solo accesible para el dueño de la agencia (o superadmin).
+    """
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    from .services.recalculo_liquidacion_service import (
+        aplicar_recalculo_propietario,
+        ErrorRecalculoLiquidacion,
+    )
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    if not portafolios.exists():
+        messages.error(request, "Solo el dueño de la agencia puede confirmar el recálculo de liquidaciones.")
+        return redirect('dashboard')
+
+    propietario = get_object_or_404(PropietarioInmueble, id=propietario_id, portafolio__in=portafolios)
+    params = _parsear_parametros_simulacion(request, portafolios.filter(id=propietario.portafolio_id))
+    motivo = (request.POST.get('motivo') or '').strip()
+
+    liq_ids_raw = request.POST.getlist('liquidacion_ids')
+    liquidacion_ids = [int(x) for x in liq_ids_raw if str(x).isdigit()] or None
+
+    redirect_url = (
+        f"{reverse('simular_recalculo_liquidaciones')}?portafolio_id={propietario.portafolio_id}"
+        f"&desde_mes={params['desde_mes']}&desde_anio={params['desde_anio']}"
+        f"&hasta_mes={params['hasta_mes']}&hasta_anio={params['hasta_anio']}"
+    )
+    if params['propietario_id']:
+        redirect_url += f"&propietario_id={params['propietario_id']}"
+
+    try:
+        resultado = aplicar_recalculo_propietario(
+            portafolio_id=propietario.portafolio_id,
+            propietario_id=propietario.id,
+            desde_anio=params['desde_anio'],
+            desde_mes=params['desde_mes'],
+            hasta_anio=params['hasta_anio'],
+            hasta_mes=params['hasta_mes'],
+            motivo=motivo,
+            usuario=request.user,
+            liquidacion_ids=liquidacion_ids,
+        )
+        cant_rec = len(resultado['recalculadas'])
+        cant_sin = len(resultado['sin_cambios'])
+        if cant_rec > 0:
+            messages.success(
+                request,
+                f"Se recalcularon {cant_rec} liquidación(es) pendiente(s) de {propietario.nombre} "
+                f"conservando su versión anterior en el historial."
+            )
+        elif cant_sin > 0:
+            messages.info(
+                request,
+                f"Sin cambios para {propietario.nombre}: {cant_sin} liquidación(es) ya coincidían con la política vigente."
+            )
+    except ErrorRecalculoLiquidacion as err:
+        messages.error(request, err.mensaje)
+    except Exception as exc:
+        logger.error(f"Error aplicando recálculo a propietario #{propietario_id}: {exc}", exc_info=True)
+        messages.error(request, "Ocurrió un error al recalcular las liquidaciones. No se aplicaron cambios.")
+
+    return redirect(redirect_url)
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
+def toggle_visibilidad_marca_recalculada_view(request, historial_id):
+    """Permite a la agencia mostrar u ocultar la etiqueta 'versión recalculada' al propietario."""
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    historial = get_object_or_404(HistorialLiquidacionPropietario, id=historial_id, portafolio__in=portafolios)
+    historial.mostrar_marca_al_propietario = not historial.mostrar_marca_al_propietario
+    historial.save(update_fields=['mostrar_marca_al_propietario'])
+
+    estado_txt = "visible para el propietario" if historial.mostrar_marca_al_propietario else "oculta al propietario"
+    AuditLog.objects.create(
+        accion='EDITAR',
+        modulo='LiquidacionPropietario',
+        descripcion=(
+            f"Marca 'versión recalculada' de liquidación #{historial.liquidacion_id} "
+            f"({historial.propietario_inmueble.nombre} {historial.periodo_mes:02d}/{historial.periodo_anio}) "
+            f"marcada como {estado_txt}."
+        ),
+        usuario=request.user,
+        portafolio=historial.portafolio,
+    )
+    messages.success(request, f"La marca 'versión recalculada' quedó {estado_txt}.")
+    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+    return redireccion_segura(request, reverse('simular_recalculo_liquidaciones'), url=candidata)
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
+def marcar_estado_cuenta_enviado_view(request, propietario_id):
+    """Registra explícitamente que el estado de cuenta de un período fue enviado/compartido al propietario."""
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    propietario = get_object_or_404(PropietarioInmueble, id=propietario_id, portafolio__in=portafolios)
+    mes = int(request.POST.get('mes', date.today().month))
+    anio = int(request.POST.get('anio', date.today().year))
+    liquidacion = LiquidacionPropietario.objects.filter(
+        propietario_inmueble=propietario,
+        periodo_mes=mes,
+        periodo_anio=anio,
+    ).first()
+
+    RegistroEstadoCuentaLiquidacion.objects.create(
+        liquidacion=liquidacion,
+        portafolio=propietario.portafolio,
+        propietario_inmueble=propietario,
+        periodo_mes=mes,
+        periodo_anio=anio,
+        accion='ENVIADO',
+        usuario=request.user,
+    )
+    messages.success(request, f"Estado de cuenta {mes:02d}/{anio} marcado como enviado al propietario.")
+    return redirect(f"/reportes/propietario/?propietario_id={propietario.id}&mes={mes}&anio={anio}")
 
 
 @login_required(login_url='/login/')
@@ -5152,6 +5295,27 @@ def imprimir_liquidacion_propietario(request, propietario_id):
         periodo_anio=anio
     ).first()
 
+    if request.GET.get('solo_consulta') != '1':
+        RegistroEstadoCuentaLiquidacion.objects.create(
+            liquidacion=liquidacion,
+            portafolio=propietario.portafolio,
+            propietario_inmueble=propietario,
+            periodo_mes=mes,
+            periodo_anio=anio,
+            accion='GENERADO',
+            usuario=request.user,
+        )
+
+    historial_recalculo_visible = None
+    if liquidacion:
+        historial_recalculo_visible = HistorialLiquidacionPropietario.objects.filter(
+            liquidacion=liquidacion,
+            revertida=False,
+            tipo_evento='RECALCULO',
+            estado_cuenta_previo_emitido=True,
+            mostrar_marca_al_propietario=True,
+        ).first()
+
     context = {
         'propietario': propietario,
         'mes': mes,
@@ -5173,6 +5337,7 @@ def imprimir_liquidacion_propietario(request, propietario_id):
         'total_deducciones': resumen['total_deducciones'],
         'neto_a_pagar': resumen['neto_a_liquidar_mes'],
         'liquidacion': liquidacion,
+        'historial_recalculo_visible': historial_recalculo_visible,
         'fecha_emision': timezone.now()
     }
     return render(request, 'gestion_propiedades/imprimir_liquidacion_propietario.html', context)

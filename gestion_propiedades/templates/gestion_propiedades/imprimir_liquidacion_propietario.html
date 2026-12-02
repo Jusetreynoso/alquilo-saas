@@ -60,6 +60,9 @@
         </div>
         <div class="col-4 text-end">
             <span class="badge bg-secondary mb-1">Fecha Emisión: {{ fecha_emision|date:"d/m/Y" }}</span>
+            {% if historial_recalculo_visible %}
+                <div><span class="badge bg-info text-dark mb-1">Versión recalculada ({{ historial_recalculo_visible.creado_en|date:"d/m/Y" }})</span></div>
+            {% endif %}
             {% if propietario.portafolio.telefono_contacto %}
                 <small class="text-muted d-block">📞 {{ propietario.portafolio.telefono_contacto }}</small>
             {% endif %}

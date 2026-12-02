@@ -1,5 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Q, Max
+from django.utils import timezone
 from ..models import (
     Portafolio,
     PropietarioInmueble,
@@ -9,11 +11,21 @@ from ..models import (
     GastoGeneralPropietario,
     LiquidacionPropietario,
     HistorialLiquidacionPropietario,
+    HistorialMoraReciboPago,
     RegistroEstadoCuentaLiquidacion,
+    AuditLog,
 )
+from .liquidacion_service import calcular_resumen_liquidacion_periodo
 
 CERO = Decimal('0.00')
 MENSAJE_LIQUIDACION_PAGADA = "Esta liquidación ya fue pagada al propietario y no se puede recalcular"
+
+
+class ErrorRecalculoLiquidacion(Exception):
+    def __init__(self, mensaje, codigo='ERROR_RECALCULO'):
+        super().__init__(mensaje)
+        self.mensaje = mensaje
+        self.codigo = codigo
 
 
 def cuantizar_dinero(valor):
@@ -626,4 +638,253 @@ def simular_recalculo_liquidaciones(portafolio, desde_anio, desde_mes, hasta_ani
         'resumen_por_propietario': list(resumen_por_propietario.values()),
         'periodos_sin_liquidacion': periodos_sin_liquidacion,
         'totales': totales,
+    }
+
+
+def aplicar_recalculo_propietario(
+    portafolio_id,
+    propietario_id,
+    desde_anio,
+    desde_mes,
+    hasta_anio,
+    hasta_mes,
+    motivo,
+    usuario,
+    liquidacion_ids=None,
+):
+    """
+    Aplica el recálculo de mora y liquidaciones pendientes de pago para UN propietario
+    dentro de `transaction.atomic()` con bloqueo `select_for_update()`.
+    - Rechaza inmediatamente si alguna liquidación seleccionada ya está pagada o tiene transferencia.
+    - Garantiza idempotencia: si no hay cambios, no modifica registros ni duplica historial.
+    - Conserva los montos de pago originales (`monto_pagado`) y los recibos del inquilino.
+    """
+    motivo_limpio = (motivo or '').strip()
+    if len(motivo_limpio) < 3:
+        raise ErrorRecalculoLiquidacion(
+            "Debes indicar un motivo claro antes de confirmar el recálculo.",
+            codigo='MOTIVO_REQUERIDO',
+        )
+
+    meses_set = set(generar_meses_rango(desde_anio, desde_mes, hasta_anio, hasta_mes))
+
+    with transaction.atomic():
+        portafolio = Portafolio.objects.select_for_update().get(id=portafolio_id)
+        propietario = PropietarioInmueble.objects.select_for_update().get(
+            id=propietario_id,
+            portafolio=portafolio,
+        )
+
+        liqs_qs = LiquidacionPropietario.objects.select_for_update().filter(
+            propietario_inmueble=propietario,
+        ).order_by('periodo_anio', 'periodo_mes', 'id')
+
+        if liquidacion_ids:
+            liqs_qs = liqs_qs.filter(id__in=liquidacion_ids)
+
+        liqs_objetivo = []
+        for liq in liqs_qs:
+            if not liquidacion_ids and (liq.periodo_anio, liq.periodo_mes) not in meses_set:
+                continue
+            if es_liquidacion_pagada(liq):
+                raise ErrorRecalculoLiquidacion(MENSAJE_LIQUIDACION_PAGADA, codigo='LIQUIDACION_PAGADA')
+            liqs_objetivo.append(liq)
+
+        if not liqs_objetivo:
+            raise ErrorRecalculoLiquidacion(
+                "No se encontraron liquidaciones pendientes de pago para este propietario en el rango seleccionado.",
+                codigo='SIN_LIQUIDACIONES_PENDIENTES',
+            )
+
+        propiedades = propietario.propiedades.filter(is_deleted=False)
+        prop_ids = list(propiedades.values_list('id', flat=True))
+
+        recalculadas = []
+        sin_cambios = []
+
+        for liq in liqs_objetivo:
+            # Bloquear recibos del período en orden determinístico antes de evaluar y actualizar
+            if prop_ids:
+                list(
+                    ReciboPago.objects.select_for_update().filter(
+                        factura__contrato__propiedad_id__in=prop_ids,
+                        fecha_pago__month=liq.periodo_mes,
+                        fecha_pago__year=liq.periodo_anio,
+                    ).order_by('id')
+                )
+
+            evaluacion = _evaluar_periodo_propietario(
+                propietario,
+                liq.periodo_mes,
+                liq.periodo_anio,
+                liquidacion=liq,
+            )
+
+            if evaluacion['sin_cambios']:
+                sin_cambios.append(liq)
+                continue
+
+            ultimo_ver = (
+                HistorialLiquidacionPropietario.objects.filter(liquidacion=liq)
+                .aggregate(mx=Max('numero_version'))['mx']
+                or 0
+            )
+            nueva_version = ultimo_ver + 1
+
+            estado_cuenta_previo = RegistroEstadoCuentaLiquidacion.objects.filter(
+                propietario_inmueble=propietario,
+                periodo_mes=liq.periodo_mes,
+                periodo_anio=liq.periodo_anio,
+            ).exists()
+
+            # 2.a Guardar copia de la versión anterior en tabla de historial
+            historial = HistorialLiquidacionPropietario.objects.create(
+                liquidacion=liq,
+                portafolio=portafolio,
+                propietario_inmueble=propietario,
+                periodo_mes=liq.periodo_mes,
+                periodo_anio=liq.periodo_anio,
+                numero_version=nueva_version,
+                tipo_evento='RECALCULO',
+                monto_rentas_cobradas_anterior=liq.monto_rentas_cobradas,
+                monto_comision_anterior=liq.monto_comision,
+                monto_gastos_propiedades_anterior=liq.monto_gastos_propiedades,
+                monto_gastos_generales_anterior=liq.monto_gastos_generales,
+                monto_neto_pagado_anterior=liq.monto_neto_pagado,
+                estado_anterior=liq.estado,
+                notas_anterior=liq.notas,
+                fecha_liquidacion_anterior=liq.creado_en,
+                monto_rentas_cobradas_nuevo=evaluacion['rentas_cobradas_nuevo'],
+                monto_comision_nuevo=evaluacion['comision_nueva'],
+                monto_gastos_propiedades_nuevo=evaluacion['gastos_propiedades_nuevo'],
+                monto_gastos_generales_nuevo=evaluacion['gastos_generales_nuevo'],
+                monto_neto_pagado_nuevo=evaluacion['neto_nuevo'],
+                mora_propietario_anterior=evaluacion['mora_propietario_actual'],
+                mora_propietario_nuevo=evaluacion['mora_propietario_nueva'],
+                mora_agencia_anterior=evaluacion['mora_agencia_actual'],
+                mora_agencia_nuevo=evaluacion['mora_agencia_nueva'],
+                politica_aplicada=evaluacion['politica_vigente'],
+                porcentaje_agencia_aplicado=evaluacion['porcentaje_agencia_vigente'],
+                motivo=motivo_limpio,
+                usuario=usuario,
+                estado_cuenta_previo_emitido=estado_cuenta_previo,
+                etiqueta_version='versión recalculada' if estado_cuenta_previo else '',
+                mostrar_marca_al_propietario=False,
+            )
+
+            # 2.b Reclasificar la porción de mora de los recibos del período (sin alterar monto_pagado)
+            detalles_recibos_audit = []
+            for item in evaluacion['recibos_detalle']:
+                r = item['recibo']
+                act = item['actual']
+                nvo = item['nuevo']
+
+                HistorialMoraReciboPago.objects.create(
+                    historial_liquidacion=historial,
+                    recibo=r,
+                    recibo_id_referencia=r.id,
+                    monto_a_mora_anterior=r.monto_a_mora,
+                    monto_a_servicios_anterior=r.monto_a_servicios,
+                    monto_a_renta_anterior=r.monto_a_renta,
+                    monto_mora_propietario_anterior=r.monto_mora_propietario,
+                    monto_mora_agencia_anterior=r.monto_mora_agencia,
+                    politica_mora_aplicada_anterior=r.politica_mora_aplicada or '',
+                    porcentaje_mora_agencia_anterior=r.porcentaje_mora_agencia_aplicado or CERO,
+                    monto_a_mora_nuevo=nvo['monto_a_mora'],
+                    monto_a_servicios_nuevo=nvo['monto_a_servicios'],
+                    monto_a_renta_nuevo=nvo['monto_a_renta'],
+                    monto_mora_propietario_nuevo=nvo['mora_propietario'],
+                    monto_mora_agencia_nuevo=nvo['mora_agencia'],
+                    politica_mora_aplicada_nuevo=nvo['politica'],
+                    porcentaje_mora_agencia_nuevo=nvo['porcentaje_agencia'],
+                    fue_reconstruido=item['fue_reconstruido'],
+                    requiere_revision_manual=item['requiere_revision_manual'],
+                    motivo_revision=item['motivo_revision'],
+                )
+
+                if item['cambia']:
+                    ReciboPago.objects.filter(pk=r.pk).update(
+                        monto_a_mora=nvo['monto_a_mora'],
+                        monto_a_servicios=nvo['monto_a_servicios'],
+                        monto_a_renta=nvo['monto_a_renta'],
+                        monto_mora_propietario=nvo['mora_propietario'],
+                        monto_mora_agencia=nvo['mora_agencia'],
+                        politica_mora_aplicada=nvo['politica'],
+                        porcentaje_mora_agencia_aplicado=nvo['porcentaje_agencia'],
+                    )
+                    detalles_recibos_audit.append(
+                        f"Recibo #{r.id} (Mora prop: {act['mora_propietario']:.2f}->{nvo['mora_propietario']:.2f}, "
+                        f"Mora ag: {act['mora_agencia']:.2f}->{nvo['mora_agencia']:.2f})"
+                    )
+
+            # 2.c Recalcular liquidación usando la misma lógica oficial de liquidacion_service
+            resumen = calcular_resumen_liquidacion_periodo(
+                propiedades,
+                liq.periodo_mes,
+                liq.periodo_anio,
+                propietario=propietario,
+            )
+
+            neto_anterior = liq.monto_neto_pagado
+            rentas_anterior = liq.monto_rentas_cobradas
+            comision_anterior = liq.monto_comision
+
+            liq.monto_rentas_cobradas = resumen['total_ingresos_propietario']
+            liq.monto_comision = resumen['monto_comision']
+            liq.monto_gastos_propiedades = resumen['total_gastos_propiedades']
+            liq.monto_gastos_generales = resumen['total_gastos_generales']
+            liq.monto_neto_pagado = resumen['neto_a_liquidar_mes']
+            liq.registrado_por = usuario
+            liq.save(update_fields=[
+                'monto_rentas_cobradas',
+                'monto_comision',
+                'monto_gastos_propiedades',
+                'monto_gastos_generales',
+                'monto_neto_pagado',
+                'registrado_por',
+            ])
+
+            # Sincronizar montos nuevos en historial por si hubo ajuste exacto
+            if (
+                historial.monto_rentas_cobradas_nuevo != liq.monto_rentas_cobradas
+                or historial.monto_comision_nuevo != liq.monto_comision
+                or historial.monto_neto_pagado_nuevo != liq.monto_neto_pagado
+            ):
+                historial.monto_rentas_cobradas_nuevo = liq.monto_rentas_cobradas
+                historial.monto_comision_nuevo = liq.monto_comision
+                historial.monto_gastos_propiedades_nuevo = liq.monto_gastos_propiedades
+                historial.monto_gastos_generales_nuevo = liq.monto_gastos_generales
+                historial.monto_neto_pagado_nuevo = liq.monto_neto_pagado
+                historial.save(update_fields=[
+                    'monto_rentas_cobradas_nuevo',
+                    'monto_comision_nuevo',
+                    'monto_gastos_propiedades_nuevo',
+                    'monto_gastos_generales_nuevo',
+                    'monto_neto_pagado_nuevo',
+                ])
+
+            resumen_recibos_txt = "; ".join(detalles_recibos_audit) if detalles_recibos_audit else "Sin cambios en recibos individuales"
+            marca_txt = " [versión recalculada]" if estado_cuenta_previo else ""
+            AuditLog.objects.create(
+                accion='EDITAR',
+                modulo='LiquidacionPropietario',
+                descripcion=(
+                    f"Recálculo de liquidación #{liq.id} ({propietario.nombre} {liq.periodo_mes:02d}/{liq.periodo_anio}){marca_txt}. "
+                    f"Política: {evaluacion['politica_vigente']} ({evaluacion['porcentaje_agencia_vigente']:.2f}% agencia). "
+                    f"Rentas: RD$ {rentas_anterior:,.2f} -> RD$ {liq.monto_rentas_cobradas:,.2f}. "
+                    f"Comisión: RD$ {comision_anterior:,.2f} -> RD$ {liq.monto_comision:,.2f}. "
+                    f"Neto: RD$ {neto_anterior:,.2f} -> RD$ {liq.monto_neto_pagado:,.2f}. "
+                    f"Mora agencia: RD$ {evaluacion['mora_agencia_actual']:,.2f} -> RD$ {evaluacion['mora_agencia_nueva']:,.2f}. "
+                    f"Motivo: {motivo_limpio}. Recibos: {resumen_recibos_txt}."
+                ),
+                usuario=usuario,
+                portafolio=portafolio,
+            )
+            recalculadas.append((liq, historial))
+
+    return {
+        'recalculadas': recalculadas,
+        'sin_cambios': sin_cambios,
+        'propietario': propietario,
+        'portafolio': portafolio,
     }
