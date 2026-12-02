@@ -4896,6 +4896,154 @@ def procesar_liquidacion_propietario(request, propietario_id):
     return redirect(f'/reportes/propietario/?propietario_id={propietario.id}&mes={mes}&anio={anio}')
 
 
+def _obtener_portafolios_dueno(user):
+    if user.is_superuser:
+        return Portafolio.objects.all().order_by('nombre')
+    return Portafolio.objects.filter(propietario=user).order_by('nombre')
+
+
+def _parsear_parametros_simulacion(request, portafolios):
+    hoy = date.today()
+    portafolio_id = request.GET.get('portafolio_id') or request.POST.get('portafolio_id')
+    if portafolio_id and str(portafolio_id).isdigit():
+        portafolio = get_object_or_404(portafolios, id=int(portafolio_id))
+    else:
+        portafolio = portafolios.first()
+
+    # Rango por defecto: 3 meses atrás hasta el mes actual
+    def_desde_m = hoy.month - 2
+    def_desde_a = hoy.year
+    if def_desde_m <= 0:
+        def_desde_m += 12
+        def_desde_a -= 1
+
+    try:
+        desde_mes = int(request.GET.get('desde_mes') or request.POST.get('desde_mes') or def_desde_m)
+        desde_anio = int(request.GET.get('desde_anio') or request.POST.get('desde_anio') or def_desde_a)
+        hasta_mes = int(request.GET.get('hasta_mes') or request.POST.get('hasta_mes') or hoy.month)
+        hasta_anio = int(request.GET.get('hasta_anio') or request.POST.get('hasta_anio') or hoy.year)
+    except (TypeError, ValueError):
+        desde_mes, desde_anio = def_desde_m, def_desde_a
+        hasta_mes, hasta_anio = hoy.month, hoy.year
+
+    desde_mes = max(1, min(12, desde_mes))
+    hasta_mes = max(1, min(12, hasta_mes))
+
+    rango_invalido = (desde_anio, desde_mes) > (hasta_anio, hasta_mes)
+    if rango_invalido:
+        desde_anio, desde_mes = hasta_anio, hasta_mes
+
+    prop_id_raw = request.GET.get('propietario_id') or request.POST.get('propietario_id') or ''
+    propietario_id = int(prop_id_raw) if str(prop_id_raw).isdigit() else None
+    if propietario_id and portafolio:
+        if not PropietarioInmueble.objects.filter(id=propietario_id, portafolio=portafolio).exists():
+            from django.http import Http404
+            raise Http404("Propietario no encontrado en esta agencia.")
+
+    return {
+        'portafolio': portafolio,
+        'desde_mes': desde_mes,
+        'desde_anio': desde_anio,
+        'hasta_mes': hasta_mes,
+        'hasta_anio': hasta_anio,
+        'propietario_id': propietario_id,
+        'rango_invalido': rango_invalido,
+    }
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
+def simular_recalculo_liquidaciones_view(request):
+    """
+    Vista previa en modo solo lectura para simular el recálculo de liquidaciones
+    pendientes según la política de mora vigente de la agencia/propietario.
+    """
+    from .services.recalculo_liquidacion_service import simular_recalculo_liquidaciones
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    if not portafolios.exists():
+        messages.error(request, "No tienes ninguna agencia asignada como propietario.")
+        return redirect('dashboard')
+
+    params = _parsear_parametros_simulacion(request, portafolios)
+    if params['rango_invalido']:
+        messages.warning(request, "El mes inicial no podía ser posterior al mes final; se ajustó el rango.")
+
+    portafolio = params['portafolio']
+    propietarios_list = PropietarioInmueble.objects.filter(portafolio=portafolio).order_by('nombre')
+    simulacion = simular_recalculo_liquidaciones(
+        portafolio=portafolio,
+        desde_anio=params['desde_anio'],
+        desde_mes=params['desde_mes'],
+        hasta_anio=params['hasta_anio'],
+        hasta_mes=params['hasta_mes'],
+        propietario_id=params['propietario_id'],
+    )
+
+    hoy = date.today()
+    meses_opciones = [(i, obtener_nombre_mes(i)) for i in range(1, 13)]
+    anios_opciones = list(range(hoy.year - 3, hoy.year + 2))
+
+    context = {
+        'titulo_pagina': 'Simulación y Recálculo de Liquidaciones',
+        'portafolios': portafolios,
+        'portafolio': portafolio,
+        'propietarios_list': propietarios_list,
+        'propietario_id_sel': params['propietario_id'],
+        'desde_mes': params['desde_mes'],
+        'desde_anio': params['desde_anio'],
+        'hasta_mes': params['hasta_mes'],
+        'hasta_anio': params['hasta_anio'],
+        'meses_opciones': meses_opciones,
+        'anios_opciones': anios_opciones,
+        'simulacion': simulacion,
+    }
+    return render(request, 'gestion_propiedades/recalculo_liquidaciones.html', context)
+
+
+@login_required(login_url='/login/')
+@propietario_requerido
+def exportar_simulacion_recalculo(request):
+    """Exporta la vista previa de simulación en CSV o Excel sin modificar ningún dato."""
+    from django.http import HttpResponse
+    from .services.recalculo_liquidacion_service import simular_recalculo_liquidaciones
+    from .utils_excel import (
+        generar_csv_simulacion_liquidaciones,
+        generar_excel_simulacion_liquidaciones,
+    )
+
+    portafolios = _obtener_portafolios_dueno(request.user)
+    if not portafolios.exists():
+        messages.error(request, "No tienes ninguna agencia asignada como propietario.")
+        return redirect('dashboard')
+
+    params = _parsear_parametros_simulacion(request, portafolios)
+    simulacion = simular_recalculo_liquidaciones(
+        portafolio=params['portafolio'],
+        desde_anio=params['desde_anio'],
+        desde_mes=params['desde_mes'],
+        hasta_anio=params['hasta_anio'],
+        hasta_mes=params['hasta_mes'],
+        propietario_id=params['propietario_id'],
+    )
+
+    formato = (request.GET.get('formato') or 'xlsx').lower()
+    rango_tag = f"{params['desde_anio']}{params['desde_mes']:02d}_{params['hasta_anio']}{params['hasta_mes']:02d}"
+    if formato == 'csv':
+        contenido = generar_csv_simulacion_liquidaciones(simulacion)
+        resp = HttpResponse(contenido, content_type='text/csv; charset=utf-8')
+        resp['Content-Disposition'] = f'attachment; filename="Simulacion_Recalculo_{rango_tag}.csv"'
+        return resp
+
+    contenido = generar_excel_simulacion_liquidaciones(simulacion)
+    resp = HttpResponse(
+        contenido,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="Simulacion_Recalculo_{rango_tag}.xlsx"'
+    return resp
+
+
 @login_required(login_url='/login/')
 def ver_comprobante_liquidacion(request, liquidacion_id):
     """

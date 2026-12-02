@@ -421,3 +421,261 @@ def generar_excel_estado_propiedades_propietario(data):
     wb.save(output)
     output.seek(0)
     return output.getvalue()
+
+
+def generar_csv_simulacion_liquidaciones(simulacion):
+    """Genera un archivo CSV (UTF-8 con BOM) en modo solo lectura con el resultado de la simulación."""
+    import csv
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        'Tipo',
+        'Liquidación ID',
+        'Propietario',
+        'Período',
+        'Política Vigente',
+        'Estado',
+        'Revisar Manualmente',
+        'Motivos Revisión / Exclusión',
+        'Rentas Cobradas Actual',
+        'Rentas Cobradas Nuevo',
+        'Base Alquiler Puro Actual',
+        'Base Alquiler Puro Nuevo',
+        'Comisión Actual',
+        'Comisión Nueva',
+        'Impuestos Registrados (Mes)',
+        'ITBIS 18% Sugerido Actual',
+        'ITBIS 18% Sugerido Nuevo',
+        'Mora Propietario Actual',
+        'Mora Propietario Nueva',
+        'Mora Agencia Actual',
+        'Mora Agencia Nueva',
+        'Mora Pasa a Agencia',
+        'Neto Actual',
+        'Neto Nuevo',
+        'Diferencia Neto',
+    ])
+
+    for f in simulacion['filas_elegibles']:
+        liq = f['liquidacion']
+        pol_desc = f['politica_vigente']
+        if pol_desc == 'COMPARTIDA':
+            pol_desc = f"COMPARTIDA ({f['porcentaje_agencia_vigente']:.2f}% agencia)"
+        writer.writerow([
+            'ELEGIBLE',
+            liq.id if liq else '',
+            f['propietario'].nombre,
+            f"{f['mes']:02d}/{f['anio']}",
+            pol_desc,
+            liq.estado if liq else 'SIN_BORRADOR',
+            'SI' if f['requiere_revision_manual'] else 'NO',
+            ' | '.join(f['motivos_revision']),
+            f"{f['rentas_cobradas_actual']:.2f}",
+            f"{f['rentas_cobradas_nuevo']:.2f}",
+            f"{f['base_itbis_actual']:.2f}",
+            f"{f['base_itbis_nueva']:.2f}",
+            f"{f['comision_actual']:.2f}",
+            f"{f['comision_nueva']:.2f}",
+            f"{f['impuestos_registrados']:.2f}",
+            f"{f['itbis_sugerido_actual']:.2f}",
+            f"{f['itbis_sugerido_nuevo']:.2f}",
+            f"{f['mora_propietario_actual']:.2f}",
+            f"{f['mora_propietario_nueva']:.2f}",
+            f"{f['mora_agencia_actual']:.2f}",
+            f"{f['mora_agencia_nueva']:.2f}",
+            f"{f['mora_pasa_a_agencia']:.2f}",
+            f"{f['neto_actual']:.2f}",
+            f"{f['neto_nuevo']:.2f}",
+            f"{f['diferencia_neto']:.2f}",
+        ])
+
+    for ex in simulacion['filas_excluidas']:
+        liq = ex['liquidacion']
+        writer.writerow([
+            'EXCLUIDA_PAGADA',
+            liq.id,
+            ex['propietario'].nombre,
+            f"{ex['mes']:02d}/{ex['anio']}",
+            '',
+            ex['estado'],
+            'NO',
+            ex['motivo_exclusion'],
+            f"{liq.monto_rentas_cobradas:.2f}",
+            f"{liq.monto_rentas_cobradas:.2f}",
+            '',
+            '',
+            f"{liq.monto_comision:.2f}",
+            f"{liq.monto_comision:.2f}",
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '0.00',
+            f"{ex['neto_pagado']:.2f}",
+            f"{ex['neto_pagado']:.2f}",
+            '0.00',
+        ])
+
+    return buf.getvalue().encode('utf-8-sig')
+
+
+def generar_excel_simulacion_liquidaciones(simulacion):
+    """Genera un libro Excel (.xlsx) con el detalle de la simulación y las liquidaciones excluidas."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Simulación Recálculo"
+    ws.views.sheetView[0].showGridLines = True
+
+    portafolio = simulacion['portafolio']
+    max_col_num = 17
+    max_col_letter = get_column_letter(max_col_num)
+
+    ws.merge_cells(f'A1:{max_col_letter}1')
+    ws['A1'].value = f"{portafolio.nombre.upper()} - SIMULACIÓN DE RECÁLCULO DE LIQUIDACIONES"
+    ws['A1'].font = Font(name='Calibri', size=14, bold=True, color='FFFFFF')
+    ws['A1'].fill = PatternFill(start_color='1A252F', end_color='1A252F', fill_type='solid')
+    ws['A1'].alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[1].height = 26
+
+    ws.merge_cells(f'A2:{max_col_letter}2')
+    ws['A2'].value = (
+        f"Rango: {simulacion['desde_mes']:02d}/{simulacion['desde_anio']} a "
+        f"{simulacion['hasta_mes']:02d}/{simulacion['hasta_anio']} | "
+        f"Elegibles: {simulacion['totales']['elegibles_total']} | "
+        f"Excluidas (Pagadas): {simulacion['totales']['excluidas_pagadas']}"
+    )
+    ws['A2'].font = Font(name='Calibri', size=10, italic=True, color='333333')
+    ws['A2'].alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[2].height = 20
+
+    headers = [
+        "Propietario",
+        "Período",
+        "Política",
+        "Estado",
+        "Revisar Manual",
+        "Motivos Revisión",
+        "Rentas Actual",
+        "Rentas Nuevo",
+        "Comisión Actual",
+        "Comisión Nueva",
+        "ITBIS 18% Sug. Actual",
+        "ITBIS 18% Sug. Nuevo",
+        "Mora a Agencia",
+        "Neto Actual",
+        "Neto Nuevo",
+        "Diferencia Neto",
+        "Sin Cambios",
+    ]
+    for col_num, h_text in enumerate(headers, start=1):
+        c = ws.cell(row=4, column=col_num, value=h_text)
+        c.fill = PatternFill(start_color='2C3E50', end_color='2C3E50', fill_type='solid')
+        c.font = Font(name='Calibri', size=10.5, bold=True, color='FFFFFF')
+        c.alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[4].height = 24
+
+    thin_border = Border(
+        left=Side(style='thin', color='DDDDDD'),
+        right=Side(style='thin', color='DDDDDD'),
+        top=Side(style='thin', color='DDDDDD'),
+        bottom=Side(style='thin', color='DDDDDD'),
+    )
+    money_cols = {7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
+    for idx, f in enumerate(simulacion['filas_elegibles'], start=5):
+        liq = f['liquidacion']
+        pol_desc = f['politica_vigente']
+        if pol_desc == 'COMPARTIDA':
+            pol_desc = f"COMPARTIDA ({f['porcentaje_agencia_vigente']:.2f}%)"
+        ws.append([
+            f['propietario'].nombre,
+            f"{f['mes']:02d}/{f['anio']}",
+            pol_desc,
+            liq.estado if liq else 'SIN_BORRADOR',
+            'REVISAR MANUALMENTE' if f['requiere_revision_manual'] else 'OK',
+            ' | '.join(f['motivos_revision']),
+            float(f['rentas_cobradas_actual']),
+            float(f['rentas_cobradas_nuevo']),
+            float(f['comision_actual']),
+            float(f['comision_nueva']),
+            float(f['itbis_sugerido_actual']),
+            float(f['itbis_sugerido_nuevo']),
+            float(f['mora_pasa_a_agencia']),
+            float(f['neto_actual']),
+            float(f['neto_nuevo']),
+            float(f['diferencia_neto']),
+            'Sí' if f['sin_cambios'] else 'No',
+        ])
+        for c_idx, cell in enumerate(ws[idx], start=1):
+            cell.border = thin_border
+            if c_idx in money_cols:
+                cell.number_format = '$#,##0.00;($#,##0.00);"-"'
+                cell.alignment = Alignment(horizontal='right')
+            elif c_idx in {2, 4, 5, 17}:
+                cell.alignment = Alignment(horizontal='center')
+
+    tot = simulacion['totales']
+    tot_row = len(simulacion['filas_elegibles']) + 6
+    ws.cell(row=tot_row, column=6, value="TOTALES ELEGIBLES:").font = Font(bold=True)
+    for col_idx, val in [
+        (9, tot['comision_actual']),
+        (10, tot['comision_nueva']),
+        (11, tot['itbis_sugerido_actual']),
+        (12, tot['itbis_sugerido_nuevo']),
+        (13, tot['mora_pasa_a_agencia']),
+        (14, tot['neto_actual']),
+        (15, tot['neto_nuevo']),
+        (16, tot['diferencia_neto']),
+    ]:
+        cell = ws.cell(row=tot_row, column=col_idx, value=float(val))
+        cell.font = Font(bold=True)
+        cell.number_format = '$#,##0.00;($#,##0.00);"-"'
+
+    for col in ws.columns:
+        max_len = 0
+        col_letter = get_column_letter(col[0].column)
+        for cell in col:
+            val_str = str(cell.value or '')
+            if cell.row >= 4 and len(val_str) > max_len:
+                max_len = len(val_str)
+        ws.column_dimensions[col_letter].width = max(min(max_len + 3, 45), 12)
+
+    # Hoja 2: Excluidas por pagadas
+    ws_ex = wb.create_sheet(title="Excluidas (Pagadas)")
+    ws_ex.append([
+        "Liquidación ID",
+        "Propietario",
+        "Período",
+        "Estado",
+        "Fecha Pago",
+        "Referencia",
+        "Comprobante",
+        "Neto Pagado",
+        "Motivo de Exclusión",
+    ])
+    for col_num in range(1, 10):
+        c = ws_ex.cell(row=1, column=col_num)
+        c.fill = PatternFill(start_color='7B241C', end_color='7B241C', fill_type='solid')
+        c.font = Font(bold=True, color='FFFFFF')
+    for ex in simulacion['filas_excluidas']:
+        liq = ex['liquidacion']
+        ws_ex.append([
+            liq.id,
+            ex['propietario'].nombre,
+            f"{ex['mes']:02d}/{ex['anio']}",
+            ex['estado'],
+            ex['fecha_pago'].strftime('%d/%m/%Y') if ex['fecha_pago'] else '',
+            ex['referencia_transaccion'],
+            'Sí' if ex['tiene_comprobante'] else 'No',
+            float(ex['neto_pagado']),
+            ex['motivo_exclusion'],
+        ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output.getvalue()

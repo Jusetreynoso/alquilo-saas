@@ -80,6 +80,8 @@ urlpatterns = [
     path('reportes/propietario/liquidar/<int:propietario_id>/', views.procesar_liquidacion_propietario, name='procesar_liquidacion_propietario'),
     path('reportes/propietario/imprimir-liquidacion/<int:propietario_id>/', views.imprimir_liquidacion_propietario, name='imprimir_liquidacion_propietario'),
     path('reportes/propietario/ver-comprobante/<int:liquidacion_id>/', views.ver_comprobante_liquidacion, name='ver_comprobante_liquidacion'),
+    path('reportes/propietario/recalculo-mora/', views.simular_recalculo_liquidaciones_view, name='simular_recalculo_liquidaciones'),
+    path('reportes/propietario/recalculo-mora/exportar/', views.exportar_simulacion_recalculo, name='exportar_simulacion_recalculo'),
 
     # Propietarios de Inmuebles
     path('propietarios/', views.lista_propietarios, name='lista_propietarios'),

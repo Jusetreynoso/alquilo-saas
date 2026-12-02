@@ -1,0 +1,337 @@
+{% extends 'gestion_propiedades/base.html' %}
+{% load static %}
+
+{% block content %}
+<div class="container-fluid py-3">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+        <div>
+            <h3 class="fw-bold mb-1">🔄 Simulación y Recálculo de Liquidaciones Pendientes</h3>
+            <p class="text-muted mb-0">
+                Vista previa en solo lectura según la política de mora vigente. Las liquidaciones ya pagadas o con transferencia registrada quedan protegidas y excluidas.
+            </p>
+        </div>
+        <div class="d-flex gap-2">
+            <a href="{% url 'exportar_simulacion_recalculo' %}?portafolio_id={{ portafolio.id }}&desde_mes={{ desde_mes }}&desde_anio={{ desde_anio }}&hasta_mes={{ hasta_mes }}&hasta_anio={{ hasta_anio }}{% if propietario_id_sel %}&propietario_id={{ propietario_id_sel }}{% endif %}&formato=csv"
+               class="btn btn-outline-secondary fw-bold">
+                📄 Exportar CSV
+            </a>
+            <a href="{% url 'exportar_simulacion_recalculo' %}?portafolio_id={{ portafolio.id }}&desde_mes={{ desde_mes }}&desde_anio={{ desde_anio }}&hasta_mes={{ hasta_mes }}&hasta_anio={{ hasta_anio }}{% if propietario_id_sel %}&propietario_id={{ propietario_id_sel }}{% endif %}&formato=xlsx"
+               class="btn btn-outline-success fw-bold">
+                📊 Exportar Excel
+            </a>
+            <a href="{% url 'reporte_propietario' %}" class="btn btn-outline-dark">← Volver a Liquidaciones</a>
+        </div>
+    </div>
+
+    <!-- Filtros -->
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-body">
+            <form method="GET" action="{% url 'simular_recalculo_liquidaciones' %}" class="row g-3 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label fw-bold small">Agencia</label>
+                    <select name="portafolio_id" class="form-select">
+                        {% for p in portafolios %}
+                        <option value="{{ p.id }}" {% if portafolio and p.id == portafolio.id %}selected{% endif %}>{{ p.nombre }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-bold small">Propietario (opcional)</label>
+                    <select name="propietario_id" class="form-select">
+                        <option value="">-- Todos los propietarios --</option>
+                        {% for prop in propietarios_list %}
+                        <option value="{{ prop.id }}" {% if propietario_id_sel == prop.id %}selected{% endif %}>{{ prop.nombre }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label fw-bold small">Desde Mes / Año</label>
+                    <div class="input-group">
+                        <select name="desde_mes" class="form-select">
+                            {% for num, nom in meses_opciones %}
+                            <option value="{{ num }}" {% if desde_mes == num %}selected{% endif %}>{{ nom }}</option>
+                            {% endfor %}
+                        </select>
+                        <select name="desde_anio" class="form-select">
+                            {% for a in anios_opciones %}
+                            <option value="{{ a }}" {% if desde_anio == a %}selected{% endif %}>{{ a }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label fw-bold small">Hasta Mes / Año</label>
+                    <div class="input-group">
+                        <select name="hasta_mes" class="form-select">
+                            {% for num, nom in meses_opciones %}
+                            <option value="{{ num }}" {% if hasta_mes == num %}selected{% endif %}>{{ nom }}</option>
+                            {% endfor %}
+                        </select>
+                        <select name="hasta_anio" class="form-select">
+                            {% for a in anios_opciones %}
+                            <option value="{{ a }}" {% if hasta_anio == a %}selected{% endif %}>{{ a }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="col-md-2">
+                    <button type="submit" class="btn btn-primary w-100 fw-bold">🔍 Simular Vista Previa</button>
+                </div>
+            </form>
+            {% if portafolio %}
+            <div class="mt-2 small text-muted">
+                Política general vigente de la agencia: <strong>{{ portafolio.descripcion_politica_mora }}</strong>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Resumen KPI -->
+    <div class="row g-3 mb-4">
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm h-100 bg-primary text-white">
+                <div class="card-body">
+                    <div class="small text-white-50 fw-bold">Liquidaciones Pendientes Elegibles</div>
+                    <h2 class="fw-bold mb-0">{{ simulacion.totales.elegibles_total }}</h2>
+                    <small>{{ simulacion.totales.elegibles_con_cambios }} con cambios | {{ simulacion.totales.revision_manual }} revisar manualmente</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm h-100 bg-info text-dark">
+                <div class="card-body">
+                    <div class="small fw-bold opacity-75">Mora que Pasa a la Agencia</div>
+                    <h2 class="fw-bold mb-0">RD$ {{ simulacion.totales.mora_pasa_a_agencia|dinero }}</h2>
+                    <small>Se reportará como "Cargos por mora" en el mes original de cada pago</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm h-100 bg-light">
+                <div class="card-body">
+                    <div class="small text-muted fw-bold">Diferencia en Neto a Transferir</div>
+                    <h2 class="fw-bold mb-0 {% if simulacion.totales.diferencia_neto < 0 %}text-danger{% elif simulacion.totales.diferencia_neto > 0 %}text-success{% endif %}">
+                        RD$ {{ simulacion.totales.diferencia_neto|dinero }}
+                    </h2>
+                    <small>Antes: RD$ {{ simulacion.totales.neto_actual|dinero }} → Nuevo: RD$ {{ simulacion.totales.neto_nuevo|dinero }}</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm h-100 bg-secondary text-white">
+                <div class="card-body">
+                    <div class="small text-white-50 fw-bold">Excluidas (Ya Pagadas)</div>
+                    <h2 class="fw-bold mb-0">{{ simulacion.totales.excluidas_pagadas }}</h2>
+                    <small>No se tocan ni se recalculan</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Resumen por Propietario -->
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-header bg-white py-3">
+            <h5 class="fw-bold mb-0">👥 Resumen por Propietario</h5>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Propietario</th>
+                            <th>Política Vigente</th>
+                            <th class="text-center">Meses Pendientes</th>
+                            <th class="text-end">Rentas Cobradas<br><small class="text-muted">Actual → Nuevo</small></th>
+                            <th class="text-end">Comisión<br><small class="text-muted">Actual → Nueva</small></th>
+                            <th class="text-end">ITBIS 18% Sugerido<br><small class="text-muted">Actual → Nuevo</small></th>
+                            <th class="text-end">Mora a Agencia</th>
+                            <th class="text-end">Neto a Transferir<br><small class="text-muted">Actual → Nuevo</small></th>
+                            <th class="text-end">Diferencia Neto</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for rp in simulacion.resumen_por_propietario %}
+                        <tr>
+                            <td>
+                                <strong>{{ rp.propietario.nombre }}</strong>
+                                {% if rp.cantidad_revision_manual > 0 %}
+                                <div><span class="badge bg-warning text-dark">⚠️ {{ rp.cantidad_revision_manual }} por revisar manualmente</span></div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <span class="badge bg-light text-dark border">
+                                    {{ rp.politica_vigente }}{% if rp.politica_vigente == 'COMPARTIDA' %} ({{ rp.porcentaje_agencia|dinero }}%){% endif %}
+                                </span>
+                            </td>
+                            <td class="text-center">{{ rp.cantidad_liquidaciones }} ({{ rp.cantidad_con_cambios }} con cambio)</td>
+                            <td class="text-end">
+                                <span class="text-muted small">RD$ {{ rp.rentas_actual|dinero }}</span> →
+                                <strong>RD$ {{ rp.rentas_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="text-end">
+                                <span class="text-muted small">RD$ {{ rp.comision_actual|dinero }}</span> →
+                                <strong>RD$ {{ rp.comision_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="text-end">
+                                <span class="text-muted small">RD$ {{ rp.itbis_sugerido_actual|dinero }}</span> →
+                                <strong>RD$ {{ rp.itbis_sugerido_nuevo|dinero }}</strong>
+                                {% if rp.impuestos_registrados > 0 %}
+                                <div class="small text-muted">Registrado en gastos: RD$ {{ rp.impuestos_registrados|dinero }}</div>
+                                {% endif %}
+                            </td>
+                            <td class="text-end fw-bold text-primary">RD$ {{ rp.mora_pasa_a_agencia|dinero }}</td>
+                            <td class="text-end">
+                                <span class="text-muted small">RD$ {{ rp.neto_actual|dinero }}</span> →
+                                <strong>RD$ {{ rp.neto_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="text-end fw-bold {% if rp.diferencia_neto < 0 %}text-danger{% elif rp.diferencia_neto > 0 %}text-success{% endif %}">
+                                RD$ {{ rp.diferencia_neto|dinero }}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="9" class="text-center text-muted py-4">
+                                No hay liquidaciones pendientes de pago en el rango seleccionado.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Detalle por Propietario y Mes -->
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-header bg-white py-3">
+            <h5 class="fw-bold mb-0">📅 Detalle por Propietario y Mes (Solo Lectura)</h5>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Propietario</th>
+                            <th>Período</th>
+                            <th>Estado</th>
+                            <th class="text-end">Rentas<br><small>Actual → Nuevo</small></th>
+                            <th class="text-end">Comisión<br><small>Actual → Nueva</small></th>
+                            <th class="text-end">Base / ITBIS 18%<br><small>Actual → Nuevo</small></th>
+                            <th class="text-end">Mora Agencia</th>
+                            <th class="text-end">Neto<br><small>Actual → Nuevo</small></th>
+                            <th class="text-end">Dif. Neto</th>
+                            <th>Validación</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for f in simulacion.filas_elegibles %}
+                        <tr>
+                            <td><strong>{{ f.propietario.nombre }}</strong></td>
+                            <td>{{ f.mes|stringformat:"02d" }}/{{ f.anio }}</td>
+                            <td>
+                                <span class="badge bg-warning text-dark">{{ f.liquidacion.estado }}</span>
+                                {% if f.estado_cuenta_previo %}
+                                <span class="badge bg-secondary">Estado de cuenta emitido</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-end">
+                                <span class="text-muted small">{{ f.rentas_cobradas_actual|dinero }}</span> →
+                                <strong>{{ f.rentas_cobradas_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="text-end">
+                                <span class="text-muted small">{{ f.comision_actual|dinero }}</span> →
+                                <strong>{{ f.comision_nueva|dinero }}</strong>
+                            </td>
+                            <td class="text-end">
+                                <span class="text-muted small">{{ f.itbis_sugerido_actual|dinero }}</span> →
+                                <strong>{{ f.itbis_sugerido_nuevo|dinero }}</strong>
+                                {% if f.impuestos_registrados > 0 %}
+                                <div class="small text-muted">Reg: {{ f.impuestos_registrados|dinero }}</div>
+                                {% endif %}
+                            </td>
+                            <td class="text-end text-primary fw-bold">{{ f.mora_pasa_a_agencia|dinero }}</td>
+                            <td class="text-end">
+                                <span class="text-muted small">{{ f.neto_actual|dinero }}</span> →
+                                <strong>{{ f.neto_nuevo|dinero }}</strong>
+                            </td>
+                            <td class="text-end fw-bold {% if f.diferencia_neto < 0 %}text-danger{% elif f.diferencia_neto > 0 %}text-success{% endif %}">
+                                {{ f.diferencia_neto|dinero }}
+                            </td>
+                            <td>
+                                {% if f.requiere_revision_manual %}
+                                    <span class="badge bg-warning text-dark">⚠️ Revisar manualmente</span>
+                                    <div class="small text-muted">{{ f.motivos_revision|join:"; " }}</div>
+                                {% elif f.sin_cambios %}
+                                    <span class="badge bg-light text-muted border">Sin cambios</span>
+                                {% else %}
+                                    <span class="badge bg-success">Listo para recalcular</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="10" class="text-center text-muted py-4">No se encontraron liquidaciones elegibles en el rango.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    {% if simulacion.periodos_sin_liquidacion %}
+    <div class="alert alert-info shadow-sm mb-4">
+        <h6 class="fw-bold mb-1">ℹ️ Períodos con cobros de mora que aún no tienen borrador de liquidación</h6>
+        <p class="small mb-2">Estos meses aún no tienen liquidación generada; al consultarlos en Liquidación de Propietario tomarán la política de sus recibos registrados.</p>
+        <ul class="small mb-0">
+            {% for p in simulacion.periodos_sin_liquidacion %}
+            <li>{{ p.propietario.nombre }} — {{ p.mes|stringformat:"02d" }}/{{ p.anio }}: Mora cobrada RD$ {{ p.mora_total_cobrada|dinero }} (Pasa a agencia: RD$ {{ p.mora_pasa_a_agencia|dinero }})</li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <!-- Liquidaciones Excluidas por estar Pagadas -->
+    <div class="card border-0 shadow-sm">
+        <div class="card-header bg-white py-3">
+            <h5 class="fw-bold mb-0 text-danger">🔒 Liquidaciones Excluidas (Ya Pagadas o Con Transferencia Registrada)</h5>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Liquidación</th>
+                            <th>Propietario</th>
+                            <th>Período</th>
+                            <th>Estado</th>
+                            <th>Fecha de Pago</th>
+                            <th>Referencia</th>
+                            <th class="text-end">Neto Liquidado</th>
+                            <th>Motivo de Exclusión</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ex in simulacion.filas_excluidas %}
+                        <tr>
+                            <td>#{{ ex.liquidacion.id }}</td>
+                            <td><strong>{{ ex.propietario.nombre }}</strong></td>
+                            <td>{{ ex.mes|stringformat:"02d" }}/{{ ex.anio }}</td>
+                            <td><span class="badge bg-success">{{ ex.estado }}</span></td>
+                            <td>{% if ex.fecha_pago %}{{ ex.fecha_pago|date:"d/m/Y" }}{% else %}---{% endif %}</td>
+                            <td>{{ ex.referencia_transaccion|default:"---" }}</td>
+                            <td class="text-end fw-bold">RD$ {{ ex.neto_pagado|dinero }}</td>
+                            <td class="small text-muted">{{ ex.motivo_exclusion }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-3">No hay liquidaciones pagadas excluidas en este rango.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

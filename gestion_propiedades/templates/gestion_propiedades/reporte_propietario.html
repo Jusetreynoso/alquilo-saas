@@ -117,6 +117,11 @@
                 <button type="button" class="btn btn-success fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalLiquidar">
                     💰 Registrar Liquidación
                 </button>
+                {% if request.user.is_superuser or propietario_seleccionado.portafolio.propietario_id == request.user.id %}
+                <a href="{% url 'simular_recalculo_liquidaciones' %}?portafolio_id={{ propietario_seleccionado.portafolio_id }}&propietario_id={{ propietario_seleccionado.id }}&desde_mes={{ mes }}&desde_anio={{ anio }}&hasta_mes={{ mes }}&hasta_anio={{ anio }}" class="btn btn-outline-secondary fw-bold shadow-sm">
+                    🔄 Simular / Recalcular Mora
+                </a>
+                {% endif %}
             </div>
         {% endif %}
     </div>
