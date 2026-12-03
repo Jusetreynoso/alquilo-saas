@@ -2690,8 +2690,8 @@ class PoliticaDestinoMoraTests(TestCase):
         self.assertEqual(res_rep.context['total_ingresos'], Decimal('10000.00'))
         self.assertEqual(res_rep.context['total_renta_cobrada'], Decimal('10000.00'))
         self.assertEqual(res_rep.context['monto_comision'], Decimal('1000.00'))
-        self.assertEqual(res_rep.context['base_renta_sugerida'], Decimal('10000.00'))
-        self.assertEqual(res_rep.context['itbis_18_calculado'], Decimal('1800.00'))
+        self.assertEqual(res_rep.context['base_renta_sugerida'], Decimal('1000.00'))
+        self.assertEqual(res_rep.context['itbis_18_calculado'], Decimal('180.00'))
         self.assertEqual(res_rep.context['neto_a_liquidar'], Decimal('9000.00'))
 
         # Opción informativa desactivada: pantalla y PDF no mencionan mora ni 500
@@ -3503,10 +3503,10 @@ class RecalculoLiquidacionesMoraTests(TestCase):
         self.assertEqual(hist.mora_agencia_nuevo, Decimal('500.00'))
         self.assertTrue(AuditLog.objects.filter(modulo='LiquidacionPropietario', portafolio=self.portafolio_a).exists())
 
-        # ITBIS sugerido 18% en reporte_propietario usa solo alquiler puro (10,000 -> 1,800)
+        # ITBIS sugerido 18% en reporte_propietario usa la comisión calculada sin mora de agencia (1,000 -> 180)
         res_rep = self.client.get(f"{reverse('reporte_propietario')}?propietario_id={self.prop_owner_a.id}&mes=9&anio=2026")
-        self.assertEqual(res_rep.context['base_renta_sugerida'], Decimal('10000.00'))
-        self.assertEqual(res_rep.context['itbis_18_calculado'], Decimal('1800.00'))
+        self.assertEqual(res_rep.context['base_renta_sugerida'], Decimal('1000.00'))
+        self.assertEqual(res_rep.context['itbis_18_calculado'], Decimal('180.00'))
 
         # Reportes del mes original (septiembre 2026) muestran Cargos por mora como ingreso de agencia
         res_fin = self.client.get(f"{reverse('reporte_financiero')}?mes=9&anio=2026&portafolio_id={self.portafolio_a.id}")
@@ -4011,6 +4011,59 @@ class RecalculoLiquidacionesMoraTests(TestCase):
         )
         self.assertEqual(liq_nov.estado, 'PENDIENTE')
         self.assertEqual(liq_nov.monto_neto_pagado, Decimal('9000.00'))
+
+    def test_itbis_sobre_comision_y_tarjeta_neto_liquidado_pagado(self):
+        from .services.pago_service import registrar_pago_factura
+
+        # Caso exacto: renta 32,000, comisión 10% = 3,200 -> ITBIS 18% = 576.00 (no 5,760.00)
+        self.contrato_a.monto_renta = Decimal('32000.00')
+        self.contrato_a.save()
+        f = self._crear_factura_con_mora(self.contrato_a, Decimal('32000.00'), Decimal('0.00'), mes=11, anio=2026)
+        registrar_pago_factura(f.id, Decimal('32000.00'), fecha_pago=date(2026, 11, 10), usuario=self.owner_a)
+
+        self.client.login(username='dueno_recalc_a', password='password123')
+        url_rep = f"{reverse('reporte_propietario')}?propietario_id={self.prop_owner_a.id}&mes=11&anio=2026"
+        res_pend = self.client.get(url_rep)
+        self.assertEqual(res_pend.status_code, 200)
+        self.assertEqual(res_pend.context['monto_comision'], Decimal('3200.00'))
+        self.assertEqual(res_pend.context['base_renta_sugerida'], Decimal('3200.00'))
+        self.assertEqual(res_pend.context['itbis_18_calculado'], Decimal('576.00'))
+        html_pend = res_pend.content.decode('utf-8')
+        self.assertIn('4. Neto a Transferir', html_pend)
+        self.assertIn('⏳ PENDIENTE', html_pend)
+
+        # Autocalcular ITBIS desde el backend sin digitar base manual -> debe guardar 576.00
+        self.client.post(reverse('registrar_gasto_general'), {
+            'next': 'reporte_propietario',
+            'propietario_inmueble': self.prop_owner_a.id,
+            'categoria': 'ITBIS_18',
+            'concepto': '',
+            'monto': '',
+            'base_imponible_itbis': '',
+            'fecha': '2026-11-15',
+            'mes': '11',
+            'anio': '2026',
+        })
+        gasto_itbis = GastoGeneralPropietario.objects.filter(
+            propietario_inmueble=self.prop_owner_a, categoria='ITBIS_18'
+        ).first()
+        self.assertIsNotNone(gasto_itbis)
+        self.assertEqual(gasto_itbis.monto, Decimal('576.00'))
+
+        # Marcar liquidación como PAGADO -> tarjeta #4 debe cambiar visualmente a Liquidación Pagada
+        self.client.post(reverse('procesar_liquidacion_propietario', args=[self.prop_owner_a.id]), {
+            'mes': 11,
+            'anio': 2026,
+            'fecha_pago': '2026-11-20',
+            'metodo_pago': 'TRANSFERENCIA',
+            'estado_guardar': 'PAGADO',
+        })
+        res_pag = self.client.get(url_rep)
+        html_pag = res_pag.content.decode('utf-8')
+        self.assertIn('4. Liquidación Pagada', html_pag)
+        self.assertIn('✅ PAGADO', html_pag)
+        self.assertIn('20/11/2026', html_pag)
+        self.assertNotIn('4. Neto a Transferir', html_pag)
 
 
 

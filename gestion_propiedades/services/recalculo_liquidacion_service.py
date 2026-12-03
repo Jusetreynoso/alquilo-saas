@@ -432,8 +432,8 @@ def _evaluar_periodo_propietario(propietario, mes, anio, liquidacion=None):
         gastos_gen_actual = gastos_gen_calc
         neto_actual = max(CERO, ingresos_propietario_calc_actual - (comision_actual + gastos_prop_actual + gastos_gen_actual))
 
-    itbis_sugerido_actual = (renta_actual * Decimal('0.18')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-    itbis_sugerido_nuevo = (renta_nueva * Decimal('0.18')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    itbis_sugerido_actual = (comision_actual * Decimal('0.18')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    itbis_sugerido_nuevo = (comision_nueva * Decimal('0.18')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     cambia_liquidacion = (
         rentas_cobradas_actual != ingresos_propietario_nuevo
@@ -474,7 +474,7 @@ def _evaluar_periodo_propietario(propietario, mes, anio, liquidacion=None):
         'gastos_propiedades_actual': gastos_prop_actual,
         'gastos_generales_actual': gastos_gen_actual,
         'impuestos_registrados': impuestos_registrados,
-        'base_itbis_actual': renta_actual,
+        'base_itbis_actual': comision_actual,
         'itbis_sugerido_actual': itbis_sugerido_actual,
         'neto_actual': neto_actual,
         # Valores nuevos
@@ -487,7 +487,7 @@ def _evaluar_periodo_propietario(propietario, mes, anio, liquidacion=None):
         'comision_nueva': comision_nueva,
         'gastos_propiedades_nuevo': gastos_prop_calc,
         'gastos_generales_nuevo': gastos_gen_calc,
-        'base_itbis_nueva': renta_nueva,
+        'base_itbis_nueva': comision_nueva,
         'itbis_sugerido_nuevo': itbis_sugerido_nuevo,
         'neto_nuevo': neto_nuevo,
         # Diferencias

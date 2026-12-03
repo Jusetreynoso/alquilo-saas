@@ -51,7 +51,7 @@ def desglosar_recibo_propietario(recibo):
 def calcular_renta_cobrada_itbis(propietario_id, mes, anio):
     """
     Calcula la base de alquiler puro cobrado (excluyendo moras y servicios)
-    para el cálculo sugerido de ITBIS 18% de un propietario en un período.
+    para un propietario en un período.
     """
     recibos = ReciboPago.objects.filter(
         factura__contrato__propiedad__propietario_inmueble_id=propietario_id,
@@ -63,6 +63,20 @@ def calcular_renta_cobrada_itbis(propietario_id, mes, anio):
     for r in recibos:
         total_renta += desglosar_recibo_propietario(r)['renta']
     return total_renta
+
+
+def calcular_comision_itbis(propietario_id, mes, anio):
+    """
+    Calcula la comisión de administración del período (excluyendo mora de agencia)
+    como base imponible sugerida para el ITBIS 18%.
+    """
+    from ..models import PropietarioInmueble, Propiedad
+    propietario = PropietarioInmueble.objects.filter(id=propietario_id).first()
+    if not propietario:
+        return Decimal('0.00')
+    propiedades = Propiedad.objects.filter(propietario_inmueble=propietario, is_deleted=False)
+    resumen = calcular_resumen_liquidacion_periodo(propiedades, mes, anio, propietario=propietario)
+    return resumen['monto_comision']
 
 
 def calcular_resumen_liquidacion_periodo(propiedades, mes, anio, propietario=None):

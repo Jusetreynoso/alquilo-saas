@@ -4357,18 +4357,26 @@ def registrar_gasto_general(request):
                 anio_val = post_data.get('anio')
                 if prop_id:
                     try:
-                        from .services.liquidacion_service import calcular_renta_cobrada_itbis
+                        from .services.liquidacion_service import calcular_comision_itbis
                         m_int = int(mes_val) if mes_val else date.today().month
                         a_int = int(anio_val) if anio_val else date.today().year
-                        renta_cobrada = calcular_renta_cobrada_itbis(prop_id, m_int, a_int)
-                        if renta_cobrada == Decimal('0.00'):
-                            contratos = Contrato.objects.filter(
-                                propiedad__propietario_inmueble_id=prop_id,
-                                activo=True
-                            )
-                            renta_cobrada = contratos.aggregate(total=Sum('monto_renta'))['total'] or Decimal('0.00')
-                        if renta_cobrada > Decimal('0.00'):
-                            post_data['monto'] = str(round(renta_cobrada * Decimal('0.18'), 2))
+                        base_comision = calcular_comision_itbis(prop_id, m_int, a_int)
+                        if base_comision == Decimal('0.00'):
+                            prop_obj = PropietarioInmueble.objects.filter(id=prop_id).first()
+                            if prop_obj:
+                                if prop_obj.tipo_comision == 'PORCENTAJE':
+                                    contratos = Contrato.objects.filter(
+                                        propiedad__propietario_inmueble_id=prop_id,
+                                        activo=True
+                                    )
+                                    renta_cont = contratos.aggregate(total=Sum('monto_renta'))['total'] or Decimal('0.00')
+                                    factor = (prop_obj.porcentaje_comision or Decimal('0.00')) / Decimal('100.00')
+                                    base_comision = round(renta_cont * factor, 2)
+                                else:
+                                    cant_props = Propiedad.objects.filter(propietario_inmueble_id=prop_id, is_deleted=False).count()
+                                    base_comision = (prop_obj.monto_comision_fijo or Decimal('0.00')) * cant_props
+                        if base_comision > Decimal('0.00'):
+                            post_data['monto'] = str(round(base_comision * Decimal('0.18'), 2))
                     except Exception as itbis_err:
                         logger.warning(f"Error autocalculando ITBIS en backend: {itbis_err}")
 
@@ -4571,7 +4579,7 @@ def reporte_propietario(request):
 
         propiedades_ocupadas = propiedades.filter(estado='OCUPADO').count()
 
-        # Base de sugerencia inteligente para cálculo de ITBIS (18%) solo con renta pura del propietario
+        # Base de sugerencia inteligente para cálculo de ITBIS (18%) sobre la comisión de administración
         facturas_mes_prop = Factura.objects.filter(
             contrato__propiedad__in=propiedades,
             fecha_emision__month=mes,
@@ -4580,18 +4588,26 @@ def reporte_propietario(request):
         total_renta_facturada = sum(f.monto_renta if f.monto_renta > Decimal('0.00') else f.monto_base for f in facturas_mes_prop)
         total_renta_contratos = sum(c.monto_renta for c in contratos_activos)
 
-        if total_renta_cobrada > Decimal('0.00'):
-            base_renta_sugerida = total_renta_cobrada
-            origen_base_renta = f"Calculado sobre RD$ {total_renta_cobrada:,.2f} de alquiler puro cobrado en {obtener_nombre_mes(mes)}."
-        elif total_renta_facturada > Decimal('0.00'):
-            base_renta_sugerida = total_renta_facturada
-            origen_base_renta = f"Sugerido sobre RD$ {total_renta_facturada:,.2f} de alquiler facturado en {obtener_nombre_mes(mes)} (aún sin recibos cobrados)."
-        elif total_renta_contratos > Decimal('0.00'):
-            base_renta_sugerida = total_renta_contratos
-            origen_base_renta = f"Sugerido sobre RD$ {total_renta_contratos:,.2f} de alquiler mensual fijado en contratos activos."
+        if monto_comision > Decimal('0.00'):
+            base_renta_sugerida = monto_comision
+            origen_base_renta = f"Calculado sobre RD$ {monto_comision:,.2f} de comisión de administración en {obtener_nombre_mes(mes)}."
+        elif propietario_seleccionado and total_renta_facturada > Decimal('0.00'):
+            if propietario_seleccionado.tipo_comision == 'PORCENTAJE':
+                factor_com = (propietario_seleccionado.porcentaje_comision or Decimal('0.00')) / Decimal('100.00')
+                base_renta_sugerida = round(total_renta_facturada * factor_com, 2)
+            else:
+                base_renta_sugerida = (propietario_seleccionado.monto_comision_fijo or Decimal('0.00')) * propiedades.count()
+            origen_base_renta = f"Sugerido sobre RD$ {base_renta_sugerida:,.2f} de comisión estimada de lo facturado en {obtener_nombre_mes(mes)} (aún sin recibos cobrados)."
+        elif propietario_seleccionado and total_renta_contratos > Decimal('0.00'):
+            if propietario_seleccionado.tipo_comision == 'PORCENTAJE':
+                factor_com = (propietario_seleccionado.porcentaje_comision or Decimal('0.00')) / Decimal('100.00')
+                base_renta_sugerida = round(total_renta_contratos * factor_com, 2)
+            else:
+                base_renta_sugerida = (propietario_seleccionado.monto_comision_fijo or Decimal('0.00')) * propiedades.count()
+            origen_base_renta = f"Sugerido sobre RD$ {base_renta_sugerida:,.2f} de comisión estimada según contratos activos."
         else:
             base_renta_sugerida = Decimal('0.00')
-            origen_base_renta = f"Sin cobros ni contratos registrados en {obtener_nombre_mes(mes)}. Digita el monto en la casilla de Base."
+            origen_base_renta = f"Sin comisión registrada en {obtener_nombre_mes(mes)}. Digita el monto de comisión en la casilla de Base."
 
         itbis_18_calculado = round(base_renta_sugerida * Decimal('0.18'), 2)
 

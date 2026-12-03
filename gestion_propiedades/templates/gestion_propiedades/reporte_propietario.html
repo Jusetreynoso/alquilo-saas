@@ -176,13 +176,44 @@
             </div>
         </div>
         <div class="col-md-3">
+            {% if liquidacion_existente and liquidacion_existente.estado == 'PAGADO' %}
+            <div class="card text-white h-100 border-0 shadow-sm" style="background-color: #0f766e;">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start gap-1 mb-1">
+                        <h6 class="card-title text-white-50 text-uppercase fw-bold mb-0">4. Liquidación Pagada</h6>
+                        <span class="badge bg-light text-success fw-bold">✅ PAGADO</span>
+                    </div>
+                    <h2 class="mb-0 fw-bold">RD${{ liquidacion_existente.monto_neto_pagado|dinero }}</h2>
+                    <small class="d-block mt-1">
+                        Transferido{% if liquidacion_existente.fecha_pago %} el {{ liquidacion_existente.fecha_pago|date:"d/m/Y" }}{% endif %}{% if liquidacion_existente.metodo_pago %} · {{ liquidacion_existente.metodo_pago }}{% endif %}
+                    </small>
+                </div>
+            </div>
+            {% elif liquidacion_existente and liquidacion_existente.estado == 'PENDIENTE' %}
             <div class="card bg-primary text-white h-100 border-0 shadow-sm">
                 <div class="card-body">
-                    <h6 class="card-title text-white-50 text-uppercase fw-bold">4. Neto a Transferir</h6>
+                    <div class="d-flex justify-content-between align-items-start gap-1 mb-1">
+                        <h6 class="card-title text-white-50 text-uppercase fw-bold mb-0">4. Neto Pendiente</h6>
+                        <span class="badge bg-warning text-dark fw-bold">⏳ PENDIENTE</span>
+                    </div>
+                    <h2 class="mb-0 fw-bold">RD${{ neto_a_liquidar|dinero }}</h2>
+                    <small class="d-block mt-1">Borrador guardado · Pendiente de pago</small>
+                </div>
+            </div>
+            {% else %}
+            <div class="card bg-primary text-white h-100 border-0 shadow-sm">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start gap-1 mb-1">
+                        <h6 class="card-title text-white-50 text-uppercase fw-bold mb-0">4. Neto a Transferir</h6>
+                        {% if propietario_seleccionado %}
+                        <span class="badge bg-warning text-dark fw-bold">⏳ PENDIENTE</span>
+                        {% endif %}
+                    </div>
                     <h2 class="mb-0 fw-bold">RD${{ neto_a_liquidar|dinero }}</h2>
                     <small>Cobrado - Deducciones Totales</small>
                 </div>
             </div>
+            {% endif %}
         </div>
     </div>
 
@@ -650,13 +681,13 @@
                             <div class="row g-2 align-items-end mt-2">
                                 <div class="col-md-6">
                                     <label class="form-label fw-bold small text-dark mb-1">
-                                        Base de Alquiler Puro (RD$):
+                                        Base de Comisión de Admin (RD$):
                                     </label>
                                     <div class="input-group input-group-sm">
                                         <span class="input-group-text bg-white fw-bold">RD$</span>
                                         <input type="number" step="0.01" id="baseItbisInput" name="base_imponible_itbis" class="form-control fw-bold bg-white" placeholder="0.00" oninput="alModificarBaseItbis()">
                                     </div>
-                                    <small class="text-muted" style="font-size: 0.75rem;">Digita o ajusta el alquiler sobre el cual calcular el 18%</small>
+                                    <small class="text-muted" style="font-size: 0.75rem;">Digita o ajusta el monto de la comisión sobre el cual calcular el 18%</small>
                                 </div>
 
                                 <div class="col-md-6">
@@ -669,7 +700,7 @@
 
                             <div class="mt-2 pt-2 border-top border-success-subtle small text-dark">
                                 <i class="bi bi-info-circle-fill text-success me-1"></i>
-                                <span>Al escribir la base de alquiler arriba, el <strong>18%</strong> se calcula automáticamente y se coloca en la casilla de <strong>Monto</strong>. Si el propietario cuenta con exención o retención parcial, puedes modificar la casilla de Monto libremente antes de guardar.</span>
+                                <span>Al escribir el monto de la comisión arriba, el <strong>18%</strong> se calcula automáticamente y se coloca en la casilla de <strong>Monto</strong>. Si el propietario cuenta con exención o retención parcial, puedes modificar la casilla de Monto libremente antes de guardar.</span>
                             </div>
                         </div>
                     </div>
@@ -764,7 +795,7 @@
             }
             if (infoItbis) infoItbis.classList.remove('d-none');
             if (labelMonto) labelMonto.innerHTML = 'Monto ITBIS a Deducir (RD$) <span class="badge bg-success ms-1">18%</span>';
-            if (subtextoMonto) subtextoMonto.innerText = 'Monto calculado automáticamente según la base de alquiler.';
+            if (subtextoMonto) subtextoMonto.innerText = 'Monto calculado automáticamente según la comisión de administración.';
         } else {
             if (infoItbis) infoItbis.classList.add('d-none');
             if (labelMonto) labelMonto.innerHTML = 'Monto del Gasto (RD$)';
@@ -793,15 +824,15 @@
 
             if (monto <= 0) {
                 e.preventDefault();
-                alert('El monto del ITBIS debe ser mayor a RD$ 0.00.\n\nPor favor digita el monto del alquiler en la casilla "Base de Alquiler Puro" para calcular el 18% automáticamente.');
+                alert('El monto del ITBIS debe ser mayor a RD$ 0.00.\n\nPor favor digita el monto de la comisión en la casilla "Base de Comisión de Admin" para calcular el 18% automáticamente.');
                 if (baseInp) baseInp.focus();
                 return false;
             }
 
-            // Si el usuario digitó la base en el campo de monto (ej: digitó 50,000 en monto)
+            // Si el usuario digitó la base en el campo de monto (ej: digitó 3,200 en monto)
             if (base > 0 && Math.abs(monto - base) < 0.01) {
                 const itbisCalculado = Math.round(base * 0.18 * 100) / 100;
-                const confirmar = confirm(`Has ingresado RD$ ${monto.toLocaleString('en-US', {minimumFractionDigits: 2})} en el monto final de ITBIS (igual a la base de alquiler).\n\n¿Deseas aplicar el 18% calculado (RD$ ${itbisCalculado.toLocaleString('en-US', {minimumFractionDigits: 2})}) en su lugar?`);
+                const confirmar = confirm(`Has ingresado RD$ ${monto.toLocaleString('en-US', {minimumFractionDigits: 2})} en el monto final de ITBIS (igual a la base de comisión).\n\n¿Deseas aplicar el 18% calculado (RD$ ${itbisCalculado.toLocaleString('en-US', {minimumFractionDigits: 2})}) en su lugar?`);
                 if (confirmar) {
                     montoInp.value = itbisCalculado.toFixed(2);
                 }
