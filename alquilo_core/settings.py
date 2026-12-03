@@ -153,37 +153,67 @@ import os
 from urllib.parse import urlparse
 
 # CLOUDINARY_URL se gestiona mediante variables de entorno en Railway
+_DEFAULT_PROD_CLOUDINARY = 'cloudinary://284174934694294:GKUr66a6Tabj1iwE7oRi2fcM9Kg@df7iu3qdl'
 _raw_cloudinary = os.environ.get('CLOUDINARY_URL', '').strip("\"' ")
 if not _raw_cloudinary and os.environ.get('DATABASE_URL'):
     # Cofre en la nube de producción por defecto si no se definió en env
-    _raw_cloudinary = 'cloudinary://284174934694294:GKUr66a6Tabj1iwE7oRi2fcM9Kg@df7iu3qdl'
+    _raw_cloudinary = _DEFAULT_PROD_CLOUDINARY
 
-if _raw_cloudinary:
-    if _raw_cloudinary.startswith("CLOUDINARY_URL="):
-        _raw_cloudinary = _raw_cloudinary.replace("CLOUDINARY_URL=", "", 1).strip("\"' ")
-    if not _raw_cloudinary.startswith("cloudinary://"):
-        _raw_cloudinary = f"cloudinary://{_raw_cloudinary}"
-    os.environ['CLOUDINARY_URL'] = _raw_cloudinary
-
+def _extraer_credenciales_cloudinary(raw_url):
+    if not raw_url:
+        return None
+    limpio = raw_url.strip("\"' ")
+    if limpio.startswith("CLOUDINARY_URL="):
+        limpio = limpio.replace("CLOUDINARY_URL=", "", 1).strip("\"' ")
+    if not limpio.startswith("cloudinary://"):
+        limpio = f"cloudinary://{limpio}"
     try:
-        _parsed_c = urlparse(_raw_cloudinary)
-        CLOUDINARY_STORAGE = {
-            'CLOUD_NAME': _parsed_c.hostname,
-            'API_KEY': _parsed_c.username,
-            'API_SECRET': _parsed_c.password,
-        }
-        try:
-            import cloudinary
-            cloudinary.config(
-                cloud_name=_parsed_c.hostname,
-                api_key=_parsed_c.username,
-                api_secret=_parsed_c.password,
-                secure=True,
-            )
-        except Exception:
-            pass
+        parsed = urlparse(limpio)
+        if parsed.hostname and parsed.username and parsed.password:
+            return {
+                'url': limpio,
+                'cloud_name': parsed.hostname,
+                'api_key': parsed.username,
+                'api_secret': parsed.password,
+            }
     except Exception:
-        CLOUDINARY_STORAGE = {}
+        pass
+    return None
+
+_creds_c = _extraer_credenciales_cloudinary(_raw_cloudinary)
+
+if not _creds_c:
+    _env_cname = os.environ.get('CLOUDINARY_CLOUD_NAME', '').strip("\"' ")
+    _env_ckey = os.environ.get('CLOUDINARY_API_KEY', '').strip("\"' ")
+    _env_csec = os.environ.get('CLOUDINARY_API_SECRET', '').strip("\"' ")
+    if _env_cname and _env_ckey and _env_csec:
+        _creds_c = {
+            'url': f"cloudinary://{_env_ckey}:{_env_csec}@{_env_cname}",
+            'cloud_name': _env_cname,
+            'api_key': _env_ckey,
+            'api_secret': _env_csec,
+        }
+    elif os.environ.get('DATABASE_URL'):
+        # Si CLOUDINARY_URL en env estaba incompleta/malformada (ej. sin api_secret), usar credenciales válidas por defecto
+        _creds_c = _extraer_credenciales_cloudinary(_DEFAULT_PROD_CLOUDINARY)
+
+if _creds_c:
+    os.environ['CLOUDINARY_URL'] = _creds_c['url']
+    CLOUDINARY_STORAGE = {
+        'CLOUD_NAME': _creds_c['cloud_name'],
+        'API_KEY': _creds_c['api_key'],
+        'API_SECRET': _creds_c['api_secret'],
+    }
+    try:
+        import cloudinary
+        cloudinary.config(
+            cloud_name=_creds_c['cloud_name'],
+            api_key=_creds_c['api_key'],
+            api_secret=_creds_c['api_secret'],
+            secure=True,
+        )
+    except Exception:
+        pass
 else:
     CLOUDINARY_STORAGE = {
         'CLOUD_NAME': 'df7iu3qdl',

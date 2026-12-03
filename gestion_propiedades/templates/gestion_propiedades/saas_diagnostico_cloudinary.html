@@ -60,7 +60,11 @@
         <div class="card border-0 shadow-sm h-100">
             <div class="card-body">
                 <div class="text-muted small text-uppercase fw-bold mb-1">Cloud Name Activo</div>
-                <h5 class="fw-bold mb-0 text-primary">{{ diag.cloud_name|default:"(vacío)" }}</h5>
+                <h5 class="fw-bold mb-1 text-primary">{{ diag.cloud_name|default:"(vacío)" }}</h5>
+                <div class="small">
+                    <span class="badge {% if diag.tiene_api_key %}bg-success{% else %}bg-danger{% endif %}">API Key: {% if diag.tiene_api_key %}OK{% else %}Falta{% endif %}</span>
+                    <span class="badge {% if diag.tiene_api_secret %}bg-success{% else %}bg-danger{% endif %}">API Secret: {% if diag.tiene_api_secret %}OK{% else %}Falta{% endif %}</span>
+                </div>
             </div>
         </div>
     </div>
@@ -152,8 +156,12 @@
                     <td class="small">{{ r.portafolio }} — {{ r.propiedad }}<br><span class="text-muted">{{ r.inquilino }}</span></td>
                     <td class="small text-break"><code>{{ r.name }}</code></td>
                     <td class="small">
-                        {% if r.en_cloudinary %}
-                            <span class="badge bg-success mb-1">Cloudinary</span><br>
+                        {% if r.http_status == 200 %}
+                            <span class="badge bg-success mb-1">Disponible (HTTP 200)</span><br>
+                        {% elif r.http_status == 404 %}
+                            <span class="badge bg-danger mb-1">No existe en Cloudinary (HTTP 404)</span><br>
+                        {% elif r.en_cloudinary %}
+                            <span class="badge bg-info text-dark mb-1">URL Cloudinary</span><br>
                         {% else %}
                             <span class="badge bg-warning text-dark mb-1">Local / Otro</span><br>
                         {% endif %}
@@ -201,8 +209,12 @@
                     <td class="small">{{ l.portafolio }} — {{ l.propietario }}</td>
                     <td class="small text-break"><code>{{ l.name }}</code></td>
                     <td class="small">
-                        {% if l.en_cloudinary %}
-                            <span class="badge bg-success mb-1">Cloudinary</span><br>
+                        {% if l.http_status == 200 %}
+                            <span class="badge bg-success mb-1">Disponible (HTTP 200)</span><br>
+                        {% elif l.http_status == 404 %}
+                            <span class="badge bg-danger mb-1">No existe en Cloudinary (HTTP 404)</span><br>
+                        {% elif l.en_cloudinary %}
+                            <span class="badge bg-info text-dark mb-1">URL Cloudinary</span><br>
                         {% else %}
                             <span class="badge bg-warning text-dark mb-1">Local / Otro</span><br>
                         {% endif %}

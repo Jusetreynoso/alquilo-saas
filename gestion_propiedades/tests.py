@@ -1433,6 +1433,19 @@ class AlquiloTests(TestCase):
             self.assertTrue(mock_del.called)
             self.assertIn('Subida y limpieza de prueba en Cloudinary completadas correctamente.', resp_post.content.decode('utf-8'))
 
+    def test_extraer_credenciales_cloudinary_rechaza_url_sin_api_secret(self):
+        from alquilo_core.settings import _extraer_credenciales_cloudinary
+
+        self.assertIsNone(_extraer_credenciales_cloudinary(''))
+        self.assertIsNone(_extraer_credenciales_cloudinary('df7iu3qdl'))
+        self.assertIsNone(_extraer_credenciales_cloudinary('cloudinary://284174934694294@df7iu3qdl'))
+
+        valida = _extraer_credenciales_cloudinary('CLOUDINARY_URL="cloudinary://111:sec222@mi_cloud"')
+        self.assertIsNotNone(valida)
+        self.assertEqual(valida['cloud_name'], 'mi_cloud')
+        self.assertEqual(valida['api_key'], '111')
+        self.assertEqual(valida['api_secret'], 'sec222')
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()

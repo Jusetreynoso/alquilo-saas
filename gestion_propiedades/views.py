@@ -3215,7 +3215,7 @@ def saas_diagnostico_cloudinary(request):
     if request.method == 'POST':
         resultado_prueba = probar_subida_cloudinary()
 
-    diagnostico = obtener_diagnostico_cloudinary(limite_bd=20, limite_nube=20)
+    diagnostico = obtener_diagnostico_cloudinary(limite_bd=20, limite_nube=20, verificar_http=True)
     context = {
         'titulo_pagina': 'Diagnóstico de Almacenamiento Cloudinary',
         'diag': diagnostico,

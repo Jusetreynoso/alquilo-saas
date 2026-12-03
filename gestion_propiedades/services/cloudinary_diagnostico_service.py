@@ -1,4 +1,5 @@
 import os
+import requests
 from django.core.files.storage import default_storage
 from gestion_propiedades.models import ReciboPago, LiquidacionPropietario
 
@@ -13,7 +14,18 @@ def _serializar_url_archivo(campo_archivo):
         return f"ERROR: {exc}"
 
 
-def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
+def _verificar_url_remota(url):
+    """Verifica con HEAD rápido si una URL pública de Cloudinary responde 200 o 404."""
+    if not url or not str(url).startswith(('http://', 'https://')):
+        return None
+    try:
+        resp = requests.head(url, timeout=2, allow_redirects=True)
+        return resp.status_code
+    except Exception:
+        return None
+
+
+def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15, verificar_http=False):
     """
     Recopila el estado actual de Cloudinary, el backend activo de almacenamiento
     y los últimos comprobantes registrados en la base de datos.
@@ -26,6 +38,8 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
     backend = f"{default_storage.__class__.__module__}.{default_storage.__class__.__name__}"
     cloudinary_url_env = bool(os.environ.get('CLOUDINARY_URL'))
     cloud_name = getattr(cfg, 'cloud_name', None) or ''
+    tiene_api_key = bool(getattr(cfg, 'api_key', None))
+    tiene_api_secret = bool(getattr(cfg, 'api_secret', None))
 
     ping = None
     usage = None
@@ -64,7 +78,6 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
                         'secure_url': item.get('secure_url', ''),
                     })
             except Exception:
-                # Si no hay recursos raw o falla un tipo específico, continuamos con el otro
                 pass
 
         recursos_tmp.sort(key=lambda r: r.get('created_at') or '', reverse=True)
@@ -86,6 +99,7 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
         propiedad = getattr(contrato, 'propiedad', None)
         portafolio = getattr(propiedad, 'portafolio', None)
         inquilino = getattr(contrato, 'inquilino', None)
+        http_status = _verificar_url_remota(url) if verificar_http else None
         recibos.append({
             'id': r.id,
             'fecha_pago': r.fecha_pago,
@@ -95,6 +109,7 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
             'name': r.comprobante_imagen.name,
             'url': url,
             'en_cloudinary': bool(url and 'res.cloudinary.com' in url),
+            'http_status': http_status,
         })
 
     liq_qs = (
@@ -109,6 +124,7 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
         url = _serializar_url_archivo(l.comprobante_pago)
         prop_inm = getattr(l, 'propietario_inmueble', None)
         portafolio = getattr(prop_inm, 'portafolio', None)
+        http_status = _verificar_url_remota(url) if verificar_http else None
         liquidaciones.append({
             'id': l.id,
             'periodo': f"{l.periodo_mes:02d}/{l.periodo_anio}",
@@ -117,6 +133,7 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
             'name': l.comprobante_pago.name,
             'url': url,
             'en_cloudinary': bool(url and 'res.cloudinary.com' in url),
+            'http_status': http_status,
         })
 
     return {
@@ -124,6 +141,8 @@ def obtener_diagnostico_cloudinary(limite_bd=15, limite_nube=15):
         'es_cloudinary_backend': 'Cloudinary' in backend,
         'cloudinary_url_env': cloudinary_url_env,
         'cloud_name': cloud_name,
+        'tiene_api_key': tiene_api_key,
+        'tiene_api_secret': tiene_api_secret,
         'ping': ping,
         'usage': usage,
         'recursos_nube': recursos_nube,
