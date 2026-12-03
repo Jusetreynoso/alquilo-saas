@@ -677,19 +677,25 @@ class LiquidacionDepositoForm(forms.ModelForm):
         model = LiquidacionDepositoInquilino
         fields = [
             'monto_deduccion_facturas', 'monto_deduccion_danos',
+            'monto_otras_deducciones', 'concepto_otras_deducciones',
             'fecha_liquidacion', 'metodo_devolucion', 'referencia_pago', 'detalles_danos'
         ]
         widgets = {
             'monto_deduccion_facturas': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'readonly': True}),
-            'monto_deduccion_danos': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'placeholder': '0.00', 'oninput': 'calcularNetoDevolucion()'}),
+            'monto_deduccion_danos': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0', 'placeholder': '0.00', 'oninput': 'calcularNetoDevolucion()'}),
+            'monto_otras_deducciones': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0', 'placeholder': '0.00', 'oninput': 'calcularNetoDevolucion()'}),
+            'concepto_otras_deducciones': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 10 días transcurridos, servicio de agua pendiente, limpieza...'}),
             'fecha_liquidacion': forms.DateInput(attrs={'class': 'form-control', 'type': 'date', 'required': True}),
             'metodo_devolucion': forms.Select(attrs={'class': 'form-select', 'required': True}),
             'referencia_pago': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: TXN-54321 / No. Cheque'}),
-            'detalles_danos': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Explicación detallada de daños o razones de la retención...'}),
+            'detalles_danos': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Explicación detallada de daños o arreglos aplicados...'}),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields['monto_deduccion_danos'].required = False
+        self.fields['monto_otras_deducciones'].required = False
+        self.fields['concepto_otras_deducciones'].required = False
         self.fields['referencia_pago'].required = False
         self.fields['detalles_danos'].required = False
 

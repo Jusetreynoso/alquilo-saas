@@ -1046,53 +1046,58 @@ def finalizar_contrato(request, contrato_id):
     if request.method == 'POST':
         form = LiquidacionDepositoForm(request.POST)
         if form.is_valid():
-            liq = form.save(commit=False)
-            liq.contrato = contrato
-            liq.monto_deposito_original = contrato.monto_deposito
-            liq.monto_deduccion_facturas = total_deuda_facturas
-            
-            monto_danos = form.cleaned_data.get('monto_deduccion_danos') or decimal.Decimal('0.00')
-            liq.monto_deduccion_danos = monto_danos
-            
-            neto = contrato.monto_deposito - total_deuda_facturas - monto_danos
-            liq.monto_neto_devuelto = neto
-            
-            if neto > 0:
-                liq.estado = 'DEVUELTO'
-            elif neto == 0:
-                liq.estado = 'RETENIDO_TOTAL'
-            else:
-                liq.estado = 'SALDO_PENDIENTE_INQUILINO'
-                
-            liq.registrado_por = request.user
-            liq.save()
-            
-            # Desactivar contrato
-            contrato.activo = False
-            contrato.fecha_fin = liq.fecha_liquidacion
-            contrato.save()
-            
-            # Liberar propiedad
-            propiedad = contrato.propiedad
-            propiedad.estado = 'DISPONIBLE'
-            propiedad.save()
-            
-            # Si hubo deducción por daños, registrar automáticamente una incidencia/mantenimiento
-            if monto_danos > 0:
-                MantenimientoUnidad.objects.create(
-                    propiedad=propiedad,
-                    descripcion=f"Reparación por daños retenidos al finalizar contrato #{contrato.id}: {liq.detalles_danos or 'Sin detalles'}",
-                    costo=monto_danos,
-                    estado='COMPLETADO',
-                    fecha_reporte=liq.fecha_liquidacion
-                )
-                
+            from django.db import transaction
+            with transaction.atomic():
+                liq = form.save(commit=False)
+                liq.contrato = contrato
+                liq.monto_deposito_original = contrato.monto_deposito
+                liq.monto_deduccion_facturas = total_deuda_facturas
+
+                monto_danos = form.cleaned_data.get('monto_deduccion_danos') or decimal.Decimal('0.00')
+                monto_otras = form.cleaned_data.get('monto_otras_deducciones') or decimal.Decimal('0.00')
+                liq.monto_deduccion_danos = monto_danos
+                liq.monto_otras_deducciones = monto_otras
+
+                neto = contrato.monto_deposito - total_deuda_facturas - monto_danos - monto_otras
+                liq.monto_neto_devuelto = neto
+
+                if neto > 0:
+                    liq.estado = 'DEVUELTO'
+                elif neto == 0:
+                    liq.estado = 'RETENIDO_TOTAL'
+                else:
+                    liq.estado = 'SALDO_PENDIENTE_INQUILINO'
+
+                liq.registrado_por = request.user
+                liq.save()
+
+                # Desactivar contrato
+                contrato.activo = False
+                contrato.fecha_fin = liq.fecha_liquidacion
+                contrato.save()
+
+                # Liberar propiedad
+                propiedad = contrato.propiedad
+                propiedad.estado = 'DISPONIBLE'
+                propiedad.save()
+
+                # Solo si hubo deducción por daños/reparaciones, registrar mantenimiento
+                if monto_danos > 0:
+                    MantenimientoUnidad.objects.create(
+                        propiedad=propiedad,
+                        descripcion=f"Reparación por daños retenidos al finalizar contrato #{contrato.id}: {liq.detalles_danos or 'Sin detalles'}",
+                        costo=monto_danos,
+                        estado='COMPLETADO',
+                        fecha_reporte=liq.fecha_liquidacion
+                    )
+
             messages.success(request, f'Liquidación de depósito completada. El contrato de {contrato.inquilino.nombre} ha finalizado.')
             return redirect('imprimir_liquidacion_deposito', contrato_id=contrato.id)
     else:
         form = LiquidacionDepositoForm(initial={
             'monto_deduccion_facturas': total_deuda_facturas,
             'monto_deduccion_danos': decimal.Decimal('0.00'),
+            'monto_otras_deducciones': decimal.Decimal('0.00'),
             'fecha_liquidacion': date.today()
         })
         

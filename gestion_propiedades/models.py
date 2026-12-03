@@ -1567,6 +1567,8 @@ class LiquidacionDepositoInquilino(models.Model):
     monto_deposito_original = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Fianza inicial entregada")
     monto_deduccion_facturas = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Deducción por rentas o moras pendientes")
     monto_deduccion_danos = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Deducción por reparaciones de daños")
+    monto_otras_deducciones = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Otras deducciones (días transcurridos, servicios, penalidades, etc.)")
+    concepto_otras_deducciones = models.CharField(max_length=255, blank=True, null=True, help_text="Motivo de otras deducciones (ej: Días transcurridos, agua, limpieza)")
     monto_neto_devuelto = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Saldo neto devuelto (+) o a cobrar (-)")
     
     estado = models.CharField(max_length=30, choices=ESTADO_CHOICES, default='DEVUELTO')

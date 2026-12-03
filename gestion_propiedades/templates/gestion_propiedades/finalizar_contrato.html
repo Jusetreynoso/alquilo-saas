@@ -57,7 +57,7 @@
                     <div class="col-md-3">
                         <div class="card bg-warning text-dark border-0 shadow-sm h-100">
                             <div class="card-body py-3">
-                                <span class="text-dark-50 small uppercase fw-bold">3. Deducción por Daños</span>
+                                <span class="text-dark-50 small uppercase fw-bold">3. Daños y Otras Deducciones</span>
                                 <h3 class="fw-bold mb-0" id="labelMontoDanos">-$0.00</h3>
                             </div>
                         </div>
@@ -96,8 +96,8 @@
                                         <td class="px-4 py-2 fw-bold">{{ f.concepto }}</td>
                                         <td class="py-2 text-muted">{{ f.fecha_vencimiento|date:"d/m/Y" }}</td>
                                         <td class="py-2">${{ f.monto_base|dinero }}</td>
-                                        <td class="py-2 text-warning">${{ f.mora_acumulada|default:"0.00"|dinero }}</td>
-                                        <td class="py-2 text-end px-4 text-danger fw-bold">${{ f.monto_base|dinero }}</td>
+                                        <td class="py-2 text-warning">${{ f.total_mora|dinero }}</td>
+                                        <td class="py-2 text-end px-4 text-danger fw-bold">${{ f.saldo_pendiente|dinero }}</td>
                                     </tr>
                                     {% endfor %}
                                 </tbody>
@@ -107,10 +107,10 @@
                 </div>
                 {% endif %}
 
-                <!-- Detalles de la Liquidación y Daños -->
+                <!-- Detalles de la Liquidación, Daños y Otras Deducciones -->
                 <div class="card shadow-sm border-0 mb-4">
                     <div class="card-header bg-white py-3">
-                        <h5 class="fw-bold mb-0 text-secondary">🔧 Deducciones por Reparación y Método de Devolución</h5>
+                        <h5 class="fw-bold mb-0 text-secondary">🔧 Deducciones (Daños, Días Transcurridos u Otros) y Devolución</h5>
                     </div>
                     <div class="card-body p-4">
                         <div class="row g-3">
@@ -118,6 +118,23 @@
                                 <label class="form-label fw-bold">Monto Deducción por Daños o Arreglos ($)</label>
                                 {{ form.monto_deduccion_danos }}
                                 <div class="form-text">Si la propiedad presentó daños (pintura, llaves, cerraduras), ingresa el costo de reparación a deducir del depósito.</div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold">Otras Deducciones ($)</label>
+                                {{ form.monto_otras_deducciones }}
+                                <div class="form-text d-flex align-items-center flex-wrap gap-2 mt-1">
+                                    <span>Días transcurridos, servicios pendientes, limpieza, etc.</span>
+                                    <span class="d-inline-flex align-items-center gap-1">
+                                        <input type="number" id="inputDiasTranscurridos" min="1" max="31" class="form-control form-control-sm" style="width: 72px;" placeholder="Días">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" onclick="calcularDiasTranscurridos()">📅 Calcular por días</button>
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <label class="form-label fw-bold">Concepto de Otras Deducciones (Opcional)</label>
+                                {{ form.concepto_otras_deducciones }}
                             </div>
 
                             <div class="col-md-6">
@@ -160,16 +177,33 @@
 <script>
     const depositoOriginal = parseFloat("{{ contrato.monto_deposito }}") || 0;
     const deudaFacturas = parseFloat("{{ total_deuda_facturas }}") || 0;
+    const rentaMensualContrato = parseFloat("{{ contrato.monto_renta }}") || 0;
+
+    function calcularDiasTranscurridos() {
+        const dias = parseInt(document.getElementById("inputDiasTranscurridos").value, 10);
+        if (!dias || dias <= 0) return;
+        const montoProrrateado = ((rentaMensualContrato / 30) * dias).toFixed(2);
+        const inputOtras = document.getElementById("id_monto_otras_deducciones");
+        const inputConcepto = document.getElementById("id_concepto_otras_deducciones");
+        if (inputOtras) inputOtras.value = montoProrrateado;
+        if (inputConcepto && !inputConcepto.value.trim()) {
+            inputConcepto.value = `${dias} día(s) transcurrido(s) de renta`;
+        }
+        calcularNetoDevolucion();
+    }
 
     function calcularNetoDevolucion() {
         const inputDanos = document.getElementById("id_monto_deduccion_danos");
-        const montoDanos = parseFloat(inputDanos.value) || 0;
-        
-        document.getElementById("labelMontoDanos").innerText = "-$" + montoDanos.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-        
-        const neto = depositoOriginal - deudaFacturas - montoDanos;
+        const inputOtras = document.getElementById("id_monto_otras_deducciones");
+        const montoDanos = parseFloat(inputDanos ? inputDanos.value : 0) || 0;
+        const montoOtras = parseFloat(inputOtras ? inputOtras.value : 0) || 0;
+        const totalDeducciones = montoDanos + montoOtras;
+
+        document.getElementById("labelMontoDanos").innerText = "-$" + totalDeducciones.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+        const neto = depositoOriginal - deudaFacturas - totalDeducciones;
         const labelNeto = document.getElementById("labelNetoDevolver");
-        
+
         if (neto >= 0) {
             labelNeto.innerText = "$" + neto.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
             labelNeto.className = "fw-bold mb-0 text-white";

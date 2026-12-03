@@ -1542,6 +1542,42 @@ class AlquiloTests(TestCase):
         self.assertEqual(rec2.monto_a_renta, Decimal('7530.00'))
         self.assertFalse(factura.tiene_mora_desfasada_en_recibos)
 
+    def test_finalizar_contrato_permite_otras_deducciones_como_dias_transcurridos(self):
+        self.contrato1.monto_deposito = Decimal('10000.00')
+        self.contrato1.save(update_fields=['monto_deposito'])
+
+        self.client.login(username='propietario1', password='password123')
+        url = reverse('finalizar_contrato', args=[self.contrato1.id])
+        resp = self.client.post(url, {
+            'monto_deduccion_facturas': '0.00',
+            'monto_deduccion_danos': '1500.00',
+            'monto_otras_deducciones': '2000.00',
+            'concepto_otras_deducciones': '6 días transcurridos de renta',
+            'fecha_liquidacion': '2026-12-03',
+            'metodo_devolucion': 'TRANSFERENCIA',
+            'referencia_pago': 'TX-9988',
+            'detalles_danos': 'Pintura de pared',
+        })
+        self.assertEqual(resp.status_code, 302)
+
+        liq = LiquidacionDepositoInquilino.objects.get(contrato=self.contrato1)
+        self.assertEqual(liq.monto_deduccion_danos, Decimal('1500.00'))
+        self.assertEqual(liq.monto_otras_deducciones, Decimal('2000.00'))
+        self.assertEqual(liq.concepto_otras_deducciones, '6 días transcurridos de renta')
+        self.assertEqual(liq.monto_neto_devuelto, Decimal('6500.00'))
+
+        # Mantenimiento solo debe registrar el monto de daños (1,500), no los días transcurridos
+        mant = MantenimientoUnidad.objects.get(propiedad=self.propiedad1)
+        self.assertEqual(mant.costo, Decimal('1500.00'))
+
+        # Acta impresa debe mostrar el concepto y monto de otras deducciones
+        resp_imp = self.client.get(reverse('imprimir_liquidacion_deposito', args=[self.contrato1.id]))
+        self.assertEqual(resp_imp.status_code, 200)
+        html_imp = resp_imp.content.decode('utf-8')
+        self.assertIn('6 días transcurridos de renta', html_imp)
+        self.assertIn('2,000.00', html_imp)
+        self.assertIn('6,500.00', html_imp)
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()

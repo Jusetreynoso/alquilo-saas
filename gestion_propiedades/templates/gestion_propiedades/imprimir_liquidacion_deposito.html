@@ -107,6 +107,17 @@
                 </td>
                 <td class="text-end text-danger">-${{ liquidacion.monto_deduccion_danos|dinero }}</td>
             </tr>
+            {% if liquidacion.monto_otras_deducciones > 0 %}
+            <tr>
+                <td>
+                    <strong>(-) Otras Deducciones (Días transcurridos / Otros cargos)</strong>
+                    {% if liquidacion.concepto_otras_deducciones %}
+                        <br><small class="text-muted">Concepto: {{ liquidacion.concepto_otras_deducciones }}</small>
+                    {% endif %}
+                </td>
+                <td class="text-end text-danger">-${{ liquidacion.monto_otras_deducciones|dinero }}</td>
+            </tr>
+            {% endif %}
         </tbody>
         <tfoot class="table-light">
             <tr>
