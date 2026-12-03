@@ -1,0 +1,227 @@
+{% extends 'gestion_propiedades/base.html' %}
+
+{% block titulo %}{{ titulo_pagina }}{% endblock %}
+
+{% block encabezado %}
+<div class="d-flex justify-content-between align-items-center flex-wrap w-100 gap-2">
+    <h2 class="h4 mb-0 fw-bold">☁️ {{ titulo_pagina }}</h2>
+    <div class="d-flex flex-wrap gap-2">
+        <form method="POST" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-primary btn-sm fw-bold shadow-sm">
+                🧪 Probar Subida Real a Cloudinary
+            </button>
+        </form>
+        <a href="{% url 'saas_master_control' %}" class="btn btn-outline-secondary btn-sm">
+            ← Volver a Master Control
+        </a>
+    </div>
+</div>
+{% endblock %}
+
+{% block contenido %}
+{% if resultado_prueba %}
+    <div class="alert {% if resultado_prueba.ok %}alert-success{% else %}alert-danger{% endif %} shadow-sm mb-4">
+        <div class="fw-bold">{{ resultado_prueba.mensaje }}</div>
+        {% if resultado_prueba.public_id %}
+            <div class="small mt-1">
+                <strong>Public ID temporal:</strong> <code>{{ resultado_prueba.public_id }}</code>
+                {% if resultado_prueba.secure_url %}
+                    | <span class="text-break">{{ resultado_prueba.secure_url }}</span>
+                {% endif %}
+            </div>
+        {% endif %}
+    </div>
+{% endif %}
+
+<!-- Resumen de Configuración -->
+<div class="row g-3 mb-4">
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <div class="text-muted small text-uppercase fw-bold mb-1">Backend Activo</div>
+                <div class="fw-bold {% if diag.es_cloudinary_backend %}text-success{% else %}text-danger{% endif %} text-break small">
+                    {{ diag.backend }}
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <div class="text-muted small text-uppercase fw-bold mb-1">CLOUDINARY_URL en Entorno</div>
+                <h5 class="fw-bold mb-0 {% if diag.cloudinary_url_env %}text-success{% else %}text-danger{% endif %}">
+                    {% if diag.cloudinary_url_env %}Sí configurada{% else %}No configurada{% endif %}
+                </h5>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <div class="text-muted small text-uppercase fw-bold mb-1">Cloud Name Activo</div>
+                <h5 class="fw-bold mb-0 text-primary">{{ diag.cloud_name|default:"(vacío)" }}</h5>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-body">
+                <div class="text-muted small text-uppercase fw-bold mb-1">Conexión y Uso</div>
+                {% if diag.cloudinary_error %}
+                    <div class="text-danger fw-bold small">{{ diag.cloudinary_error }}</div>
+                {% else %}
+                    <div class="text-success fw-bold">Conectado ({{ diag.ping.status|default:"ok" }})</div>
+                    {% if diag.usage %}
+                        <div class="small text-muted">
+                            Plan: {{ diag.usage.plan|default:"-" }} | Recursos: {{ diag.usage.resources|default:0 }} | Créditos: {{ diag.usage.credits_used_percent|default:0 }}%
+                        </div>
+                    {% endif %}
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Últimos archivos realmente almacenados en Cloudinary -->
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Últimos archivos en Cloudinary (nube: {{ diag.cloud_name|default:"sin configurar" }})</span>
+        <span class="badge bg-secondary">{{ diag.recursos_nube|length }} mostrados</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Fecha subida</th>
+                    <th>Tipo</th>
+                    <th>Public ID</th>
+                    <th>Tamaño</th>
+                    <th>Archivo</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for rec in diag.recursos_nube %}
+                <tr>
+                    <td class="small">{{ rec.created_at }}</td>
+                    <td><span class="badge bg-info text-dark">{{ rec.resource_type }} / {{ rec.format }}</span></td>
+                    <td class="small text-break"><code>{{ rec.public_id }}</code></td>
+                    <td class="small">{{ rec.bytes|filesizeformat }}</td>
+                    <td>
+                        {% if rec.secure_url %}
+                            <a href="{{ rec.secure_url }}" target="_blank" rel="noopener" class="btn btn-outline-primary btn-sm">Ver ↗</a>
+                        {% else %}
+                            -
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-3">
+                        No se pudieron listar archivos recientes en Cloudinary{% if diag.cloudinary_error %}: {{ diag.cloudinary_error }}{% endif %}.
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Últimos ReciboPago con comprobante_imagen -->
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Últimos Recibos de Inquilino con comprobante en Base de Datos</span>
+        <span class="badge bg-primary">Total: {{ diag.recibos_total }}</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Recibo</th>
+                    <th>Fecha pago</th>
+                    <th>Despacho / Propiedad</th>
+                    <th>Ruta en BD (name)</th>
+                    <th>Destino URL</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in diag.recibos %}
+                <tr>
+                    <td class="fw-bold">#{{ r.id }}</td>
+                    <td class="small">{{ r.fecha_pago|date:"d/m/Y" }}</td>
+                    <td class="small">{{ r.portafolio }} — {{ r.propiedad }}<br><span class="text-muted">{{ r.inquilino }}</span></td>
+                    <td class="small text-break"><code>{{ r.name }}</code></td>
+                    <td class="small">
+                        {% if r.en_cloudinary %}
+                            <span class="badge bg-success mb-1">Cloudinary</span><br>
+                        {% else %}
+                            <span class="badge bg-warning text-dark mb-1">Local / Otro</span><br>
+                        {% endif %}
+                        {% if r.url and r.url|slice:":6" != "ERROR:" %}
+                            <a href="{{ r.url }}" target="_blank" rel="noopener" class="text-break">{{ r.url }}</a>
+                        {% else %}
+                            <span class="text-danger">{{ r.url }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-3">
+                        No hay registros de <code>ReciboPago</code> con comprobante adjunto en la base de datos.
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Últimas LiquidacionPropietario con comprobante_pago -->
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Últimas Liquidaciones a Propietarios con comprobante en Base de Datos</span>
+        <span class="badge bg-primary">Total: {{ diag.liquidaciones_total }}</span>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead>
+                <tr>
+                    <th>Liquidación</th>
+                    <th>Período</th>
+                    <th>Despacho / Propietario</th>
+                    <th>Ruta en BD (name)</th>
+                    <th>Destino URL</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for l in diag.liquidaciones %}
+                <tr>
+                    <td class="fw-bold">#{{ l.id }}</td>
+                    <td class="small">{{ l.periodo }}</td>
+                    <td class="small">{{ l.portafolio }} — {{ l.propietario }}</td>
+                    <td class="small text-break"><code>{{ l.name }}</code></td>
+                    <td class="small">
+                        {% if l.en_cloudinary %}
+                            <span class="badge bg-success mb-1">Cloudinary</span><br>
+                        {% else %}
+                            <span class="badge bg-warning text-dark mb-1">Local / Otro</span><br>
+                        {% endif %}
+                        {% if l.url and l.url|slice:":6" != "ERROR:" %}
+                            <a href="{{ l.url }}" target="_blank" rel="noopener" class="text-break">{{ l.url }}</a>
+                        {% else %}
+                            <span class="text-danger">{{ l.url }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-3">
+                        No hay registros de <code>LiquidacionPropietario</code> con comprobante adjunto en la base de datos.
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

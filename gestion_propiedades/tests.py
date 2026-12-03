@@ -1392,6 +1392,47 @@ class AlquiloTests(TestCase):
         self.assertTrue(ruta.endswith('.jpeg'))
         self.assertLessEqual(len(ruta), 82)
 
+    def test_saas_diagnostico_cloudinary_web_solo_superadmin(self):
+        from unittest.mock import patch
+
+        url = reverse('saas_diagnostico_cloudinary')
+
+        # 1. Usuario regular (no superadmin) no debe tener acceso
+        self.client.login(username='propietario1', password='password123')
+        resp_user = self.client.get(url)
+        self.assertEqual(resp_user.status_code, 302)
+        self.assertIn(reverse('dashboard'), resp_user.url)
+
+        # 2. Superadmin accede al panel web y nunca se filtran secretos
+        superadmin = User.objects.create_superuser(username='root_admin', email='root@test.com', password='password123')
+        self.client.force_login(superadmin)
+
+        with patch.dict(os.environ, {'CLOUDINARY_URL': 'cloudinary://123456:SECRETO_NO_FILTRAR@cloud_demo'}), \
+             patch('cloudinary.api.ping', return_value={'status': 'ok'}), \
+             patch('cloudinary.api.usage', return_value={'plan': 'Free', 'resources': 4, 'credits': {'used_percent': 0.1}}), \
+             patch('cloudinary.api.resources', return_value={'resources': []}):
+            resp_get = self.client.get(url)
+            self.assertEqual(resp_get.status_code, 200)
+            html = resp_get.content.decode('utf-8')
+            self.assertIn('Diagnóstico de Almacenamiento Cloudinary', html)
+            self.assertNotIn('SECRETO_NO_FILTRAR', html)
+            self.assertNotIn('123456:SECRETO_NO_FILTRAR', html)
+
+        # 3. POST ejecuta prueba controlada de subida y borrado
+        with patch('cloudinary.uploader.upload', return_value={
+            'public_id': 'diagnostico_temporal/ping_alquilo_test',
+            'secure_url': 'https://res.cloudinary.com/cloud_demo/raw/upload/ping_alquilo_test',
+        }) as mock_up, \
+             patch('cloudinary.uploader.destroy', return_value={'result': 'ok'}) as mock_del, \
+             patch('cloudinary.api.ping', return_value={'status': 'ok'}), \
+             patch('cloudinary.api.usage', return_value={'plan': 'Free', 'resources': 4, 'credits': {'used_percent': 0.1}}), \
+             patch('cloudinary.api.resources', return_value={'resources': []}):
+            resp_post = self.client.post(url)
+            self.assertEqual(resp_post.status_code, 200)
+            self.assertTrue(mock_up.called)
+            self.assertTrue(mock_del.called)
+            self.assertIn('Subida y limpieza de prueba en Cloudinary completadas correctamente.', resp_post.content.decode('utf-8'))
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()

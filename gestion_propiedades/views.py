@@ -3198,6 +3198,31 @@ def prueba_correo_saas(request):
         
     return redirect('saas_master_control')
 
+
+@login_required(login_url='/login/')
+def saas_diagnostico_cloudinary(request):
+    """Panel web de diagnóstico de Cloudinary exclusivo para SuperAdmin (sin requerir consola)."""
+    if not request.user.is_superuser:
+        messages.error(request, "Acceso denegado. Solo el Administrador Global puede diagnosticar el almacenamiento.")
+        return redirect('dashboard')
+
+    from .services.cloudinary_diagnostico_service import (
+        obtener_diagnostico_cloudinary,
+        probar_subida_cloudinary,
+    )
+
+    resultado_prueba = None
+    if request.method == 'POST':
+        resultado_prueba = probar_subida_cloudinary()
+
+    diagnostico = obtener_diagnostico_cloudinary(limite_bd=20, limite_nube=20)
+    context = {
+        'titulo_pagina': 'Diagnóstico de Almacenamiento Cloudinary',
+        'diag': diagnostico,
+        'resultado_prueba': resultado_prueba,
+    }
+    return render(request, 'gestion_propiedades/saas_diagnostico_cloudinary.html', context)
+
 @login_required(login_url='/login/')
 def eliminar_propiedad(request, propiedad_id):
     """

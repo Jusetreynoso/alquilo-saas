@@ -132,6 +132,7 @@ urlpatterns = [
     path('master-control/recaudacion/', views.saas_facturacion, name='saas_facturacion'),
     path('master-control/detector-fugas/', views.saas_detector_fugas, name='saas_detector_fugas'),
     path('master-control/test-email/', views.prueba_correo_saas, name='prueba_correo_saas'),
+    path('master-control/diagnostico-cloudinary/', views.saas_diagnostico_cloudinary, name='saas_diagnostico_cloudinary'),
     path('master-control/factura/<int:factura_id>/pagar/', views.marcar_factura_saas_pagada, name='marcar_factura_saas_pagada'),
     path('mi-suscripcion/', views.mi_suscripcion, name='mi_suscripcion'),
     path('mi-suscripcion/comprobante/<int:factura_id>/', views.subir_comprobante_saas, name='subir_comprobante_saas'),
