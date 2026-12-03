@@ -50,7 +50,7 @@
                         <div class="card bg-danger text-white border-0 shadow-sm h-100">
                             <div class="card-body py-3">
                                 <span class="text-white-50 small uppercase fw-bold">2. Rentas/Moras Pendientes</span>
-                                <h3 class="fw-bold mb-0">-${{ total_deuda_facturas|dinero }}</h3>
+                                <h3 class="fw-bold mb-0" id="labelDeudaFacturas">-${{ total_deuda_facturas|dinero }}</h3>
                             </div>
                         </div>
                     </div>
@@ -75,8 +75,9 @@
                 <!-- Facturas / Deudas Pendientes del Inquilino -->
                 {% if facturas_pendientes %}
                 <div class="card shadow-sm border-0 mb-4">
-                    <div class="card-header bg-danger-subtle text-danger border-bottom py-3">
+                    <div class="card-header bg-danger-subtle text-danger border-bottom py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <h5 class="fw-bold mb-0">🚨 Facturas y Rentas Pendientes de Cobro</h5>
+                        <small class="text-dark">Si alguna renta se generó mientras el inmueble estaba en verificación, puedes prorratearla por días o anularla.</small>
                     </div>
                     <div class="card-body p-0">
                         <div class="table-responsive">
@@ -85,19 +86,36 @@
                                     <tr>
                                         <th class="px-4 py-2">Concepto</th>
                                         <th class="py-2">Vencimiento</th>
-                                        <th class="py-2">Monto Base</th>
-                                        <th class="py-2">Mora Acumulada</th>
-                                        <th class="py-2 text-end px-4">Deuda Pendiente</th>
+                                        <th class="py-2">Deuda Actual</th>
+                                        <th class="py-2">Acción en Finiquito</th>
+                                        <th class="py-2 text-end px-4">Monto a Descontar</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {% for f in facturas_pendientes %}
-                                    <tr>
-                                        <td class="px-4 py-2 fw-bold">{{ f.concepto }}</td>
+                                    <tr class="fila-factura-finiquito" data-factura-id="{{ f.id }}" data-saldo="{{ f.saldo_pendiente|stringformat:'.2f' }}">
+                                        <td class="px-4 py-2 fw-bold">
+                                            {{ f.concepto }}
+                                            {% if f.total_mora > 0 %}
+                                                <div class="small text-warning fw-normal">Incluye mora: ${{ f.total_mora|dinero }}</div>
+                                            {% endif %}
+                                        </td>
                                         <td class="py-2 text-muted">{{ f.fecha_vencimiento|date:"d/m/Y" }}</td>
-                                        <td class="py-2">${{ f.monto_base|dinero }}</td>
-                                        <td class="py-2 text-warning">${{ f.total_mora|dinero }}</td>
-                                        <td class="py-2 text-end px-4 text-danger fw-bold">${{ f.saldo_pendiente|dinero }}</td>
+                                        <td class="py-2 text-danger fw-bold">${{ f.saldo_pendiente|dinero }}</td>
+                                        <td class="py-2">
+                                            <select name="accion_factura_{{ f.id }}" id="accion_factura_{{ f.id }}" class="form-select form-select-sm" onchange="onCambioAccionFactura('{{ f.id }}')">
+                                                <option value="COMPLETA" selected>Cobrar completa</option>
+                                                <option value="PRORRATEAR">Prorratear por días</option>
+                                                <option value="ANULAR">No corresponde (Anular)</option>
+                                            </select>
+                                            <div id="box_prorrateo_{{ f.id }}" class="d-none mt-1 d-flex align-items-center gap-1">
+                                                <input type="number" name="dias_factura_{{ f.id }}" id="dias_factura_{{ f.id }}" min="1" max="31" class="form-control form-control-sm" style="width: 78px;" placeholder="Días" oninput="onCambioDiasFactura('{{ f.id }}')">
+                                                <span class="small text-muted">días de 30</span>
+                                            </div>
+                                        </td>
+                                        <td class="py-2 text-end px-4">
+                                            <input type="number" step="0.01" min="0" max="{{ f.saldo_pendiente|stringformat:'.2f' }}" name="monto_factura_{{ f.id }}" id="monto_factura_{{ f.id }}" value="{{ f.saldo_pendiente|stringformat:'.2f' }}" class="form-control form-control-sm text-end fw-bold text-danger" readonly oninput="calcularNetoDevolucion()">
+                                        </td>
                                     </tr>
                                     {% endfor %}
                                 </tbody>
@@ -176,8 +194,55 @@
 
 <script>
     const depositoOriginal = parseFloat("{{ contrato.monto_deposito }}") || 0;
-    const deudaFacturas = parseFloat("{{ total_deuda_facturas }}") || 0;
+    const deudaFacturasInicial = parseFloat("{{ total_deuda_facturas }}") || 0;
     const rentaMensualContrato = parseFloat("{{ contrato.monto_renta }}") || 0;
+
+    function onCambioAccionFactura(facturaId) {
+        const fila = document.querySelector(`.fila-factura-finiquito[data-factura-id="${facturaId}"]`);
+        const saldo = parseFloat(fila ? fila.dataset.saldo : 0) || 0;
+        const accion = document.getElementById(`accion_factura_${facturaId}`).value;
+        const boxProrrateo = document.getElementById(`box_prorrateo_${facturaId}`);
+        const inputMonto = document.getElementById(`monto_factura_${facturaId}`);
+
+        if (accion === 'PRORRATEAR') {
+            boxProrrateo.classList.remove('d-none');
+            inputMonto.readOnly = false;
+            onCambioDiasFactura(facturaId);
+        } else if (accion === 'ANULAR') {
+            boxProrrateo.classList.add('d-none');
+            inputMonto.readOnly = true;
+            inputMonto.value = '0.00';
+        } else {
+            boxProrrateo.classList.add('d-none');
+            inputMonto.readOnly = true;
+            inputMonto.value = saldo.toFixed(2);
+        }
+        calcularNetoDevolucion();
+    }
+
+    function onCambioDiasFactura(facturaId) {
+        const fila = document.querySelector(`.fila-factura-finiquito[data-factura-id="${facturaId}"]`);
+        const saldo = parseFloat(fila ? fila.dataset.saldo : 0) || 0;
+        const dias = parseInt(document.getElementById(`dias_factura_${facturaId}`).value, 10);
+        const inputMonto = document.getElementById(`monto_factura_${facturaId}`);
+        if (dias && dias > 0) {
+            const prorrateado = Math.min(saldo, (saldo / 30) * dias);
+            inputMonto.value = prorrateado.toFixed(2);
+        }
+        calcularNetoDevolucion();
+    }
+
+    function obtenerDeudaFacturasActual() {
+        const filas = document.querySelectorAll('.fila-factura-finiquito');
+        if (!filas.length) return deudaFacturasInicial;
+        let suma = 0;
+        filas.forEach((fila) => {
+            const fid = fila.dataset.facturaId;
+            const inputMonto = document.getElementById(`monto_factura_${fid}`);
+            suma += parseFloat(inputMonto ? inputMonto.value : 0) || 0;
+        });
+        return suma;
+    }
 
     function calcularDiasTranscurridos() {
         const dias = parseInt(document.getElementById("inputDiasTranscurridos").value, 10);
@@ -198,7 +263,9 @@
         const montoDanos = parseFloat(inputDanos ? inputDanos.value : 0) || 0;
         const montoOtras = parseFloat(inputOtras ? inputOtras.value : 0) || 0;
         const totalDeducciones = montoDanos + montoOtras;
+        const deudaFacturas = obtenerDeudaFacturasActual();
 
+        document.getElementById("labelDeudaFacturas").innerText = "-$" + deudaFacturas.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
         document.getElementById("labelMontoDanos").innerText = "-$" + totalDeducciones.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
         const neto = depositoOriginal - deudaFacturas - totalDeducciones;

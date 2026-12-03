@@ -1048,17 +1048,60 @@ def finalizar_contrato(request, contrato_id):
         if form.is_valid():
             from django.db import transaction
             with transaction.atomic():
+                total_facturas_ajustado = decimal.Decimal('0.00')
+                detalles_ajuste_facturas = []
+                for f in facturas_pendientes:
+                    saldo_f = f.saldo_pendiente
+                    if saldo_f <= decimal.Decimal('0.00'):
+                        continue
+                    accion_f = request.POST.get(f'accion_factura_{f.id}', 'COMPLETA')
+                    if accion_f == 'ANULAR':
+                        f.estado = 'ANULADA'
+                        f.save(update_fields=['estado'])
+                        detalles_ajuste_facturas.append(f"Factura #{f.id} anulada (no correspondía)")
+                    elif accion_f == 'PRORRATEAR':
+                        raw_monto = (request.POST.get(f'monto_factura_{f.id}') or '').strip()
+                        raw_dias = (request.POST.get(f'dias_factura_{f.id}') or '').strip()
+                        monto_cobrar = None
+                        if raw_monto:
+                            try:
+                                monto_cobrar = decimal.Decimal(raw_monto)
+                            except Exception:
+                                monto_cobrar = None
+                        if monto_cobrar is None and raw_dias:
+                            try:
+                                dias_int = max(0, min(31, int(raw_dias)))
+                                monto_cobrar = round((saldo_f / decimal.Decimal('30')) * decimal.Decimal(dias_int), 2)
+                            except Exception:
+                                monto_cobrar = saldo_f
+                        if monto_cobrar is None:
+                            monto_cobrar = saldo_f
+                        monto_cobrar = max(decimal.Decimal('0.00'), min(saldo_f, monto_cobrar))
+                        total_facturas_ajustado += monto_cobrar
+
+                        if f.monto_pagado_total == decimal.Decimal('0.00') and f.total_mora == decimal.Decimal('0.00'):
+                            f.monto_base = monto_cobrar
+                            f.monto_renta = max(decimal.Decimal('0.00'), monto_cobrar - f.total_servicios)
+                            if '(Prorrateado finiquito)' not in (f.concepto or ''):
+                                f.concepto = f"{f.concepto} (Prorrateado finiquito)"[:255]
+                            f.save(update_fields=['monto_base', 'monto_renta', 'concepto'])
+                        detalles_ajuste_facturas.append(
+                            f"Factura #{f.id} prorrateada de ${saldo_f:,.2f} a ${monto_cobrar:,.2f}"
+                        )
+                    else:
+                        total_facturas_ajustado += saldo_f
+
                 liq = form.save(commit=False)
                 liq.contrato = contrato
                 liq.monto_deposito_original = contrato.monto_deposito
-                liq.monto_deduccion_facturas = total_deuda_facturas
+                liq.monto_deduccion_facturas = total_facturas_ajustado
 
                 monto_danos = form.cleaned_data.get('monto_deduccion_danos') or decimal.Decimal('0.00')
                 monto_otras = form.cleaned_data.get('monto_otras_deducciones') or decimal.Decimal('0.00')
                 liq.monto_deduccion_danos = monto_danos
                 liq.monto_otras_deducciones = monto_otras
 
-                neto = contrato.monto_deposito - total_deuda_facturas - monto_danos - monto_otras
+                neto = contrato.monto_deposito - total_facturas_ajustado - monto_danos - monto_otras
                 liq.monto_neto_devuelto = neto
 
                 if neto > 0:
@@ -1089,6 +1132,15 @@ def finalizar_contrato(request, contrato_id):
                         costo=monto_danos,
                         estado='COMPLETADO',
                         fecha_reporte=liq.fecha_liquidacion
+                    )
+
+                if detalles_ajuste_facturas:
+                    AuditLog.objects.create(
+                        accion='EDITAR',
+                        modulo='Contrato',
+                        descripcion=f"Ajuste de facturas en finiquito de Contrato #{contrato.id}: " + "; ".join(detalles_ajuste_facturas),
+                        usuario=request.user,
+                        portafolio=propiedad.portafolio,
                     )
 
             messages.success(request, f'Liquidación de depósito completada. El contrato de {contrato.inquilino.nombre} ha finalizado.')

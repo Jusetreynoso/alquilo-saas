@@ -1578,6 +1578,55 @@ class AlquiloTests(TestCase):
         self.assertIn('2,000.00', html_imp)
         self.assertIn('6,500.00', html_imp)
 
+    def test_finalizar_contrato_prorratea_y_anula_facturas_pendientes(self):
+        self.contrato1.monto_deposito = Decimal('20000.00')
+        self.contrato1.save(update_fields=['monto_deposito'])
+
+        # Factura 1: solo usó 28 días de 30 (renta 10,000 -> 9,333.33)
+        f_prorratear = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 11, 1),
+            fecha_vencimiento=date(2026, 11, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            estado='PENDIENTE',
+            concepto='Renta Noviembre 2026',
+        )
+        # Factura 2: generada en diciembre mientras se verificaba inmueble (no corresponde)
+        f_anular = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 12, 1),
+            fecha_vencimiento=date(2026, 12, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            estado='PENDIENTE',
+            concepto='Renta Diciembre 2026',
+        )
+
+        self.client.login(username='propietario1', password='password123')
+        url = reverse('finalizar_contrato', args=[self.contrato1.id])
+        resp = self.client.post(url, {
+            f'accion_factura_{f_prorratear.id}': 'PRORRATEAR',
+            f'dias_factura_{f_prorratear.id}': '28',
+            f'monto_factura_{f_prorratear.id}': '9333.33',
+            f'accion_factura_{f_anular.id}': 'ANULAR',
+            'monto_deduccion_facturas': '9333.33',
+            'monto_deduccion_danos': '0.00',
+            'monto_otras_deducciones': '0.00',
+            'fecha_liquidacion': '2026-12-03',
+            'metodo_devolucion': 'TRANSFERENCIA',
+        })
+        self.assertEqual(resp.status_code, 302)
+
+        f_prorratear.refresh_from_db()
+        f_anular.refresh_from_db()
+        liq = LiquidacionDepositoInquilino.objects.get(contrato=self.contrato1)
+
+        self.assertEqual(f_anular.estado, 'ANULADA')
+        self.assertEqual(f_prorratear.monto_base, Decimal('9333.33'))
+        self.assertEqual(liq.monto_deduccion_facturas, Decimal('9333.33'))
+        self.assertEqual(liq.monto_neto_devuelto, Decimal('10666.67'))
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()
