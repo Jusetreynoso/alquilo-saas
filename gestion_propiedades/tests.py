@@ -1446,6 +1446,102 @@ class AlquiloTests(TestCase):
         self.assertEqual(valida['api_key'], '111')
         self.assertEqual(valida['api_secret'], 'sec222')
 
+    def test_facturacion_global_muestra_monto_con_mora_y_saldo_pendiente(self):
+        self.client.login(username='propietario1', password='password123')
+        factura = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 11, 1),
+            fecha_vencimiento=date(2026, 11, 5),
+            monto_base=Decimal('12470.00'),
+            monto_renta=Decimal('12000.00'),
+            monto_servicios=Decimal('470.00'),
+            estado='ATRASADA',
+            concepto='Renta Noviembre 2026',
+        )
+        CargoMora.objects.create(factura=factura, monto=Decimal('753.00'), mes_aplicado=11, anio_aplicado=2026)
+        ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 11, 2), monto_pagado=Decimal('4940.00'))
+        ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 11, 10), monto_pagado=Decimal('7530.00'))
+
+        resp = self.client.get(reverse('lista_facturas_global'))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('13,223.00', html)
+        self.assertIn('Resta: $753.00', html)
+
+    def test_quitar_mora_recalcula_distribucion_abonos_y_protege_liquidacion_pagada(self):
+        self.portafolio1.destino_mora = 'AGENCIA'
+        self.portafolio1.save(update_fields=['destino_mora'])
+        prop_inm = PropietarioInmueble.objects.create(portafolio=self.portafolio1, nombre='Propietario Euris')
+        self.propiedad1.propietario_inmueble = prop_inm
+        self.propiedad1.save(update_fields=['propietario_inmueble'])
+
+        factura = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 11, 1),
+            fecha_vencimiento=date(2026, 11, 5),
+            monto_base=Decimal('12470.00'),
+            monto_renta=Decimal('12000.00'),
+            monto_servicios=Decimal('470.00'),
+            estado='ATRASADA',
+            concepto='Renta Noviembre 2026',
+        )
+        CargoMora.objects.create(factura=factura, monto=Decimal('753.00'), mes_aplicado=11, anio_aplicado=2026)
+
+        rec1 = ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 11, 6), monto_pagado=Decimal('4940.00'))
+        rec2 = ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 11, 10), monto_pagado=Decimal('7530.00'))
+        self.assertEqual(rec1.monto_a_mora, Decimal('753.00'))
+        self.assertEqual(rec1.monto_mora_agencia, Decimal('753.00'))
+        self.assertEqual(rec1.monto_a_servicios, Decimal('470.00'))
+        self.assertEqual(rec1.monto_a_renta, Decimal('3717.00'))
+        self.assertEqual(rec2.monto_a_renta, Decimal('7530.00'))
+
+        # Si existe una liquidación PAGADA del mismo mes/propietario, debe bloquear quitar mora
+        liq = LiquidacionPropietario.objects.create(
+            propietario_inmueble=prop_inm,
+            periodo_mes=11,
+            periodo_anio=2026,
+            estado='PAGADO',
+        )
+        self.client.login(username='propietario1', password='password123')
+        url_quitar = reverse('quitar_mora_factura', args=[factura.id])
+        self.client.post(url_quitar)
+        factura.refresh_from_db()
+        rec1.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('753.00'))
+        self.assertEqual(rec1.monto_a_mora, Decimal('753.00'))
+
+        # Al estar PENDIENTE, quitar mora recalcula distribución y marca factura PAGADA
+        liq.estado = 'PENDIENTE'
+        liq.save(update_fields=['estado'])
+        self.client.post(url_quitar)
+        factura.refresh_from_db()
+        rec1.refresh_from_db()
+        rec2.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('0.00'))
+        self.assertEqual(factura.estado, 'PAGADA')
+        self.assertEqual(factura.saldo_pendiente, Decimal('0.00'))
+        self.assertEqual(rec1.monto_a_mora, Decimal('0.00'))
+        self.assertEqual(rec1.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(rec1.monto_a_servicios, Decimal('470.00'))
+        self.assertEqual(rec1.monto_a_renta, Decimal('4470.00'))
+        self.assertEqual(rec2.monto_a_renta, Decimal('7530.00'))
+        self.assertFalse(factura.tiene_mora_desfasada_en_recibos)
+
+        # Caso histórico ya desfasado (mora eliminada antes del parche, pero recibo aún con monto_a_mora > 0)
+        rec2.monto_a_mora = Decimal('753.00')
+        rec2.monto_mora_agencia = Decimal('753.00')
+        rec2.monto_a_renta = Decimal('6777.00')
+        rec2.save(update_fields=['monto_a_mora', 'monto_mora_agencia', 'monto_a_renta'])
+        self.assertTrue(factura.tiene_mora_desfasada_en_recibos)
+        html_fg = self.client.get(reverse('lista_facturas_global')).content.decode('utf-8')
+        self.assertIn('Recalcular Abonos', html_fg)
+        self.client.post(url_quitar)
+        rec2.refresh_from_db()
+        self.assertEqual(rec2.monto_a_mora, Decimal('0.00'))
+        self.assertEqual(rec2.monto_mora_agencia, Decimal('0.00'))
+        self.assertEqual(rec2.monto_a_renta, Decimal('7530.00'))
+        self.assertFalse(factura.tiene_mora_desfasada_en_recibos)
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()

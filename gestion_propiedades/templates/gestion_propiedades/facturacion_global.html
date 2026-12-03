@@ -70,7 +70,15 @@
                                     <small class="text-muted">👤 {{ factura.contrato.inquilino.nombre }}</small>
                                 </td>
                                 <td>{{ factura.concepto }}</td>
-                                <td class="fw-bold">${{ factura.total_a_pagar|dinero }}</td>
+                                <td class="fw-bold">
+                                    <div>${{ factura.monto_total_con_mora|dinero }}</div>
+                                    {% if factura.total_mora > 0 %}
+                                        <small class="text-danger fw-semibold d-block" style="font-size: 0.72rem;">Incluye mora: ${{ factura.total_mora|dinero }}</small>
+                                    {% endif %}
+                                    {% if factura.monto_pagado_total > 0 and factura.saldo_pendiente > 0 %}
+                                        <small class="text-danger fw-bold d-block" style="font-size: 0.75rem;">Resta: ${{ factura.saldo_pendiente|dinero }}</small>
+                                    {% endif %}
+                                </td>
                                 <td>
                                     {% if factura.estado == 'PENDIENTE' %}
                                         <span class="badge bg-warning text-dark">Pendiente</span>
@@ -119,7 +127,16 @@
                                             {% endif %}
                                         </div>
                                     {% else %}
-                                        <span class="text-success small fw-bold">✓ Completado</span>
+                                        <span class="text-success small fw-bold d-block">✓ Completado</span>
+                                    {% endif %}
+                                    {% if factura.tiene_mora_desfasada_en_recibos %}
+                                        <form action="{% url 'quitar_mora_factura' factura.id %}" method="POST" class="w-100 mt-1" onsubmit="return confirm('Esta factura ya no tiene mora, pero sus recibos conservan monto aplicado a mora. ¿Recalcular distribución de abonos?');">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button type="submit" class="btn btn-sm btn-warning fw-bold text-dark w-100 py-1" title="Recalcular abonos tras mora quitada">
+                                                🔄 Recalcular Abonos
+                                            </button>
+                                        </form>
                                     {% endif %}
                                 </td>
                             </tr>

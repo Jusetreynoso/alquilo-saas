@@ -783,6 +783,13 @@ class Factura(models.Model):
         return self.saldo_renta_pendiente <= Decimal('0.00')
 
     @property
+    def tiene_mora_desfasada_en_recibos(self):
+        """True si la factura ya no tiene mora (ej. fue quitada) pero algún recibo activo aún conserva monto_a_mora > 0."""
+        if self.estado == 'ANULADA' or self.total_mora > Decimal('0.00'):
+            return False
+        return self.recibos.filter(estado='ACTIVO', monto_a_mora__gt=Decimal('0.00')).exists()
+
+    @property
     def es_prorrateable(self):
         """
         Determina si una factura es elegible para Ajuste manual de Primera Renta.

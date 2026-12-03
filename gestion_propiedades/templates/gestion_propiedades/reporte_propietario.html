@@ -447,7 +447,14 @@
                                         <span class="badge bg-light text-secondary border ms-1">#{{ r.factura.id }}</span>
                                     </td>
                                     <td class="py-2 small">{{ r.fecha_pago|date:"d/m/Y" }}</td>
-                                    <td class="py-2 text-end px-3 text-success fw-bold">${{ r.monto_propietario_liquidacion|dinero }}</td>
+                                    <td class="py-2 text-end px-3 text-success fw-bold">
+                                        <div>${{ r.monto_propietario_liquidacion|dinero }}</div>
+                                        {% if r.mora_agencia_liquidacion > 0 %}
+                                            <small class="text-muted fw-normal d-block" style="font-size: 0.72rem;">
+                                                Pagado: ${{ r.monto_pagado|dinero }} (− ${{ r.mora_agencia_liquidacion|dinero }} mora agencia)
+                                            </small>
+                                        {% endif %}
+                                    </td>
                                 </tr>
                                 {% empty %}
                                 <tr>
