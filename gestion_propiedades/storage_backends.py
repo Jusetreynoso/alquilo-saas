@@ -27,8 +27,32 @@ class SmartCloudinaryStorage(MediaCloudinaryStorage):
             return 'video'
         return 'image'
 
+    def get_available_name(self, name, max_length=None):
+        """
+        Recorta la ruta conservando SIEMPRE la extensión (.jpg, .pdf, etc.) y dejando
+        margen para el prefijo 'media/' (+6) y el sufijo único de Cloudinary (+8).
+        Evita errores de longitud (>100 chars) en PostgreSQL y pérdida de extensión en PDFs.
+        """
+        limite_efectivo = min(max_length or 100, 82)
+        if not name or len(name) <= limite_efectivo:
+            return name
+
+        name_norm = str(name).replace('\\', '/')
+        dir_name, file_name = os.path.split(name_norm)
+        base_name, ext = os.path.splitext(file_name)
+        espacio_dir = len(dir_name) + (1 if dir_name else 0)
+        disponible_base = limite_efectivo - espacio_dir - len(ext)
+        if disponible_base >= 6:
+            nuevo_file = f"{base_name[:disponible_base]}{ext}"
+            return f"{dir_name}/{nuevo_file}" if dir_name else nuevo_file
+
+        espacio_base = max(6, limite_efectivo - len(ext) - 1)
+        return f"{base_name[:espacio_base]}{ext}"
+
     def _save(self, name, content):
         try:
+            if hasattr(content, 'seek'):
+                content.seek(0)
             return super()._save(name, content)
         except Exception as e:
             logger.error(
@@ -36,6 +60,11 @@ class SmartCloudinaryStorage(MediaCloudinaryStorage):
                 "Activando respaldo seguro en almacenamiento local.",
                 exc_info=True
             )
+            try:
+                if hasattr(content, 'seek'):
+                    content.seek(0)
+            except Exception:
+                pass
             fallback = FileSystemStorage()
             return fallback.save(name, content)
 

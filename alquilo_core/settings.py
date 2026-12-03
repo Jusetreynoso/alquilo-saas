@@ -172,6 +172,16 @@ if _raw_cloudinary:
             'API_KEY': _parsed_c.username,
             'API_SECRET': _parsed_c.password,
         }
+        try:
+            import cloudinary
+            cloudinary.config(
+                cloud_name=_parsed_c.hostname,
+                api_key=_parsed_c.username,
+                api_secret=_parsed_c.password,
+                secure=True,
+            )
+        except Exception:
+            pass
     except Exception:
         CLOUDINARY_STORAGE = {}
 else:

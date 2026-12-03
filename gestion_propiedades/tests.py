@@ -1336,6 +1336,62 @@ class AlquiloTests(TestCase):
         self.assertEqual(storage._get_resource_type('fotos/fachada.png'), 'image')
         self.assertEqual(storage._get_resource_type('fotos/sala.jpg'), 'image')
 
+    def test_smart_cloudinary_storage_longitud_y_fallback_seek(self):
+        from unittest.mock import patch
+        from django.core.files.base import ContentFile
+        from .storage_backends import SmartCloudinaryStorage
+        from .models import ruta_comprobante_pago
+
+        storage = SmartCloudinaryStorage()
+
+        # 1. Nombre muy largo debe acortarse <= 82 chars preservando la extensión .pdf / .jpg
+        nombre_largo_pdf = (
+            'comprobantes_liquidaciones/'
+            'Comprobante_Transferencia_Banco_Popular_Dominicano_Propietario_Noviembre_2026_Apartamento_Principal.pdf'
+        )
+        acortado = storage.get_available_name(nombre_largo_pdf, max_length=100)
+        self.assertLessEqual(len(acortado), 82)
+        self.assertTrue(acortado.endswith('.pdf'))
+        self.assertEqual(storage._get_resource_type(acortado), 'raw')
+
+        # 2. Fallback tras leer stream en Cloudinary no debe guardar 0 bytes
+        contenido = ContentFile(b'contenido_comprobante_valido_12345')
+        with patch('cloudinary_storage.storage.MediaCloudinaryStorage._save', side_effect=RuntimeError('Red caída')):
+            guardado = storage._save('comprobantes_pagos/test_fallback_seek.jpg', contenido)
+        try:
+            from django.core.files.storage import FileSystemStorage
+            fs = FileSystemStorage()
+            with fs.open(guardado, 'rb') as f_saved:
+                self.assertEqual(f_saved.read(), b'contenido_comprobante_valido_12345')
+        finally:
+            from django.core.files.storage import FileSystemStorage
+            FileSystemStorage().delete(guardado)
+
+        # 3. ruta_comprobante_pago soporta fecha string y acorta rutas largas
+        prop_larga = Propiedad.objects.create(
+            portafolio=self.portafolio1,
+            nombre_o_numero='Apartamento Penthouse Torre Vista Hermosa del Norte 402',
+            estado='OCUPADO',
+        )
+        contrato_largo = Contrato.objects.create(
+            propiedad=prop_larga,
+            inquilino=self.inquilino1,
+            fecha_inicio=date(2026, 1, 1),
+            monto_renta=15000,
+            dia_de_pago=5,
+        )
+        fact_larga = Factura.objects.create(
+            contrato=contrato_largo,
+            fecha_emision=date(2026, 12, 1),
+            fecha_vencimiento=date(2026, 12, 5),
+            monto_base=15000,
+        )
+        rec_tmp = ReciboPago(factura=fact_larga, fecha_pago='2026-12-03', monto_pagado=15000)
+        ruta = ruta_comprobante_pago(rec_tmp, 'WhatsApp Image 2026-12-03 at 11.45.20 AM Transferencia Banco.jpeg')
+        self.assertIn('/2026_12/', ruta)
+        self.assertTrue(ruta.endswith('.jpeg'))
+        self.assertLessEqual(len(ruta), 82)
+
     def test_cron_excluye_portafolios_cancelados_y_mantiene_suspendidos(self):
         from django.core.management import call_command
         hoy = date.today()

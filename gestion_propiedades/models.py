@@ -900,19 +900,24 @@ def ruta_comprobante_pago(instance, filename):
             if factura and factura.contrato_id and factura.contrato.propiedad_id:
                 prop = factura.contrato.propiedad
                 prop_id = str(prop.id)
-                prop_nombre = slugify(prop.nombre_o_numero or f"prop_{prop.id}")
+                prop_nombre = (slugify(prop.nombre_o_numero or f"prop_{prop.id}") or "inmueble")[:18]
     except Exception:
         pass
 
     try:
-        fecha_str = instance.fecha_pago.strftime('%Y_%m') if instance.fecha_pago else 'recientes'
+        if hasattr(instance.fecha_pago, 'strftime'):
+            fecha_str = instance.fecha_pago.strftime('%Y_%m')
+        elif isinstance(instance.fecha_pago, str) and len(instance.fecha_pago) >= 7:
+            fecha_str = instance.fecha_pago[:7].replace('-', '_')
+        else:
+            fecha_str = 'recientes'
     except Exception:
         fecha_str = 'recientes'
 
-    nombre_base, extension = os.path.splitext(filename)
-    nombre_limpio = slugify(nombre_base)[:35] or "comprobante"
+    nombre_base, extension = os.path.splitext(filename or '')
+    nombre_limpio = (slugify(nombre_base) or "comprobante")[:20]
     ext_limpia = extension.lower() if extension else ".jpg"
-    return f"comprobantes_pagos/propiedad_{prop_id}_{prop_nombre}/{fecha_str}/{nombre_limpio}{ext_limpia}"
+    return f"comprobantes_pagos/prop_{prop_id}_{prop_nombre}/{fecha_str}/{nombre_limpio}{ext_limpia}"
 
 
 class ReciboPago(models.Model):
