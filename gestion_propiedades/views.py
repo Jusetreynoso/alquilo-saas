@@ -558,9 +558,7 @@ def quitar_mora_factura(request, factura_id):
     from django.db import transaction
     from datetime import date as _date
     with transaction.atomic():
-        factura = Factura.objects.select_for_update().select_related(
-            'contrato__propiedad__propietario_inmueble'
-        ).get(id=factura_id)
+        factura = Factura.objects.select_for_update().get(id=factura_id)
         monto_mora = factura.total_mora
 
         recibos_activos = list(
