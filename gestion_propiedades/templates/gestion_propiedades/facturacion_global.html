@@ -35,11 +35,19 @@
             </li>
         </ul>
         
-        <form method="GET" class="d-flex mb-2">
-            <input type="text" name="q" value="{{ q_search }}" class="form-control form-control-sm me-2 shadow-sm" placeholder="🔍 Buscar inquilino, local..." style="min-width: 250px;">
+        <form method="GET" class="d-flex mb-2 flex-wrap gap-2">
+            {% if request.user.is_superuser %}
+            <select name="portafolio_id" class="form-select form-select-sm shadow-sm" style="width: auto; max-width: 220px;" onchange="this.form.submit()">
+                <option value="TODOS">📂 Todos los Portafolios</option>
+                {% for p in portafolios %}
+                    <option value="{{ p.id }}" {% if portafolio_id == p.id|stringformat:'s' %}selected{% endif %}>📂 {{ p.nombre }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <input type="text" name="q" value="{{ q_search }}" class="form-control form-control-sm shadow-sm" placeholder="🔍 Buscar inquilino, local o #ID..." style="min-width: 220px;">
             <button class="btn btn-sm btn-primary shadow-sm" type="submit">Buscar</button>
-            {% if q_search %}
-                <a href="{% url 'lista_facturas_global' %}" class="btn btn-sm btn-outline-secondary ms-1 shadow-sm" title="Limpiar búsqueda">✖</a>
+            {% if q_search or portafolio_id != 'TODOS' %}
+                <a href="{% url 'lista_facturas_global' %}" class="btn btn-sm btn-outline-secondary shadow-sm" title="Limpiar búsqueda">✖</a>
             {% endif %}
         </form>
     </div>
@@ -68,6 +76,9 @@
                                 <td>
                                     <strong>{{ factura.contrato.propiedad.nombre_o_numero }}</strong><br>
                                     <small class="text-muted">👤 {{ factura.contrato.inquilino.nombre }}</small>
+                                    {% if request.user.is_superuser %}
+                                        <br><span class="badge bg-light text-secondary border" style="font-size: 0.7rem;">📂 {{ factura.contrato.propiedad.portafolio.nombre }} · #{{ factura.id }}</span>
+                                    {% endif %}
                                 </td>
                                 <td>{{ factura.concepto }}</td>
                                 <td class="fw-bold">

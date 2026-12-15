@@ -1653,6 +1653,10 @@ class AlquiloTests(TestCase):
         User.objects.create_superuser(username='superadmin_test', email='super@test.com', password='password123')
         self.client.login(username='superadmin_test', password='password123')
 
+        html_global = self.client.get(reverse('lista_facturas_global')).content.decode('utf-8')
+        self.assertIn(url_edit, html_global)
+        html_manual = self.client.get(reverse('crear_factura_manual')).content.decode('utf-8')
+        self.assertIn(url_edit, html_manual)
         html_pago = self.client.get(reverse('registrar_pago', args=[factura.id])).content.decode('utf-8')
         self.assertIn(url_edit, html_pago)
         self.assertEqual(self.client.get(url_edit).status_code, 200)

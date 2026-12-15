@@ -2694,19 +2694,30 @@ def detalle_inquilino(request, inquilino_id):
 @login_required(login_url='/login/')
 def lista_facturas_global(request):
     from django.db.models import Case, When, Value, IntegerField
-    portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user)).distinct()
-    
+    if request.user.is_superuser:
+        portafolios = Portafolio.objects.all().order_by('nombre')
+    else:
+        portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user)).distinct()
+
+    portafolio_id = request.GET.get('portafolio_id', 'TODOS')
     q_search = request.GET.get('q', '').strip()
     
     base_facturas_query = Factura.objects.filter(contrato__propiedad__portafolio__in=portafolios)
     base_recibos_query = ReciboPago.objects.filter(factura__contrato__propiedad__portafolio__in=portafolios)
 
+    if request.user.is_superuser and portafolio_id != 'TODOS' and str(portafolio_id).isdigit():
+        base_facturas_query = base_facturas_query.filter(contrato__propiedad__portafolio_id=int(portafolio_id))
+        base_recibos_query = base_recibos_query.filter(factura__contrato__propiedad__portafolio_id=int(portafolio_id))
+
     if q_search:
-        base_facturas_query = base_facturas_query.filter(
+        q_filter = (
             Q(contrato__propiedad__nombre_o_numero__icontains=q_search) | 
             Q(contrato__inquilino__nombre__icontains=q_search) |
             Q(concepto__icontains=q_search)
         )
+        if q_search.isdigit():
+            q_filter = q_filter | Q(id=int(q_search))
+        base_facturas_query = base_facturas_query.filter(q_filter)
         base_recibos_query = base_recibos_query.filter(
             Q(factura__contrato__propiedad__nombre_o_numero__icontains=q_search) | 
             Q(factura__contrato__inquilino__nombre__icontains=q_search)
@@ -2714,8 +2725,8 @@ def lista_facturas_global(request):
 
     # Facturas ordenadas priorizando las deudas (ATRASADA, PENDIENTE) y luego orden cronológico
     facturas = base_facturas_query.select_related(
-        'contrato', 'contrato__propiedad', 'contrato__inquilino'
-    ).annotate(
+        'contrato', 'contrato__propiedad', 'contrato__propiedad__portafolio', 'contrato__inquilino'
+    ).prefetch_related('moras').annotate(
         orden_estado=Case(
             When(estado='ATRASADA', then=Value(1)),
             When(estado='PENDIENTE', then=Value(2)),
@@ -2739,6 +2750,8 @@ def lista_facturas_global(request):
     context = {
         'titulo_pagina': 'Facturación y Pagos',
         'q_search': q_search,
+        'portafolios': portafolios,
+        'portafolio_id': str(portafolio_id),
         'facturas': facturas,
         'recibos': recibos,
     }
@@ -2989,6 +3002,12 @@ def crear_factura_manual(request):
             'servicios': servicios_list,
         }
 
+    facturas_existentes = Factura.objects.filter(
+        contrato__propiedad__portafolio__in=portafolios
+    ).select_related(
+        'contrato', 'contrato__propiedad', 'contrato__propiedad__portafolio', 'contrato__inquilino'
+    ).order_by('-id')[:150]
+
     context = {
         'titulo_pagina': 'Generar Factura Manual / Días Anteriores',
         'contratos': contratos_filtrados,
@@ -2999,6 +3018,7 @@ def crear_factura_manual(request):
         'contratos_json': json.dumps(contratos_data),
         'hoy': date.today(),
         'categorias_servicios': CargoAdicionalContrato.CATEGORIA_CHOICES,
+        'facturas_existentes': facturas_existentes,
     }
     return render(request, 'gestion_propiedades/crear_factura_manual.html', context)
 
