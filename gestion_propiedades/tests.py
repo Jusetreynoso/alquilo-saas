@@ -1542,6 +1542,89 @@ class AlquiloTests(TestCase):
         self.assertEqual(rec2.monto_a_renta, Decimal('7530.00'))
         self.assertFalse(factura.tiene_mora_desfasada_en_recibos)
 
+    def test_quitar_mora_por_mes_y_ajustar_monto(self):
+        factura = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 9, 1),
+            fecha_vencimiento=date(2026, 9, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            estado='ATRASADA',
+            concepto='Renta Septiembre 2026',
+        )
+        m_sep = CargoMora.objects.create(factura=factura, monto=Decimal('1000.00'), mes_aplicado=9, anio_aplicado=2026)
+        m_oct = CargoMora.objects.create(factura=factura, monto=Decimal('1000.00'), mes_aplicado=10, anio_aplicado=2026)
+        m_nov = CargoMora.objects.create(factura=factura, monto=Decimal('1000.00'), mes_aplicado=11, anio_aplicado=2026)
+        self.assertEqual(factura.total_mora, Decimal('3000.00'))
+
+        self.client.login(username='propietario1', password='password123')
+        html_pago = self.client.get(reverse('registrar_pago', args=[factura.id])).content.decode('utf-8')
+        self.assertIn(f'modalQuitarMora{factura.id}', html_pago)
+        self.assertIn('09/2026', html_pago)
+        self.assertIn('10/2026', html_pago)
+        self.assertIn('11/2026', html_pago)
+
+        url_quitar = reverse('quitar_mora_factura', args=[factura.id])
+
+        # 1. Quitar solo un mes (09/2026)
+        self.client.post(url_quitar, {'modo': 'POR_MES', 'mora_ids': [str(m_sep.id)]})
+        factura.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('2000.00'))
+        self.assertEqual(factura.moras.count(), 2)
+        self.assertFalse(factura.mora_exonerada)
+        self.assertFalse(CargoMora.objects.filter(id=m_sep.id).exists())
+
+        # 2. Validación de monto inválido en AJUSTAR_MONTO
+        self.client.post(url_quitar, {'modo': 'AJUSTAR_MONTO', 'monto_a_quitar': '0.00'})
+        self.client.post(url_quitar, {'modo': 'AJUSTAR_MONTO', 'monto_a_quitar': '2500.00'})
+        factura.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('2000.00'))
+
+        # 3. Ajustar monto parcial (quitar RD$ 1,500.00 -> deja RD$ 500.00 en 11/2026)
+        self.client.post(url_quitar, {'modo': 'AJUSTAR_MONTO', 'monto_a_quitar': '1500.00'})
+        factura.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('500.00'))
+        self.assertEqual(factura.moras.count(), 1)
+        self.assertFalse(factura.mora_exonerada)
+        self.assertFalse(CargoMora.objects.filter(id=m_oct.id).exists())
+        m_nov.refresh_from_db()
+        self.assertEqual(m_nov.monto, Decimal('500.00'))
+
+        # 4. Quitar el restante mediante AJUSTAR_MONTO -> marca mora_exonerada=True
+        self.client.post(url_quitar, {'modo': 'AJUSTAR_MONTO', 'monto_a_quitar': '500.00'})
+        factura.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('0.00'))
+        self.assertEqual(factura.moras.count(), 0)
+        self.assertTrue(factura.mora_exonerada)
+
+    def test_quitar_mora_parcial_recalcula_recibo_con_mora_restante(self):
+        factura = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 10, 1),
+            fecha_vencimiento=date(2026, 10, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            estado='ATRASADA',
+            concepto='Renta Octubre 2026',
+        )
+        m_oct = CargoMora.objects.create(factura=factura, monto=Decimal('1000.00'), mes_aplicado=10, anio_aplicado=2026)
+        CargoMora.objects.create(factura=factura, monto=Decimal('1000.00'), mes_aplicado=11, anio_aplicado=2026)
+
+        rec = ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 11, 10), monto_pagado=Decimal('2500.00'))
+        self.assertEqual(rec.monto_a_mora, Decimal('2000.00'))
+        self.assertEqual(rec.monto_a_renta, Decimal('500.00'))
+
+        self.client.login(username='propietario1', password='password123')
+        url_quitar = reverse('quitar_mora_factura', args=[factura.id])
+        self.client.post(url_quitar, {'modo': 'POR_MES', 'mora_ids': [str(m_oct.id)]})
+
+        factura.refresh_from_db()
+        rec.refresh_from_db()
+        self.assertEqual(factura.total_mora, Decimal('1000.00'))
+        self.assertFalse(factura.mora_exonerada)
+        self.assertEqual(rec.monto_a_mora, Decimal('1000.00'))
+        self.assertEqual(rec.monto_a_renta, Decimal('1500.00'))
+
     def test_finalizar_contrato_permite_otras_deducciones_como_dias_transcurridos(self):
         self.contrato1.monto_deposito = Decimal('10000.00')
         self.contrato1.save(update_fields=['monto_deposito'])

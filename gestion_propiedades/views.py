@@ -533,7 +533,7 @@ def registrar_pago(request, factura_id):
 def quitar_mora_factura(request, factura_id):
     """
     Permite al Superadministrador o al Administrador del Portafolio quitar / condonar
-    la mora acumulada de una factura (por ejemplo, si el cliente reportó su atraso previamente).
+    toda la mora, quitarla por mes específico o ajustar el monto a condonar.
     """
     if request.method != 'POST':
         return HttpResponseNotAllowed(['POST'])
@@ -557,17 +557,123 @@ def quitar_mora_factura(request, factura_id):
 
     from django.db import transaction
     from datetime import date as _date
+
+    modo = (request.POST.get('modo') or 'TODO').strip().upper()
+    if modo not in ('TODO', 'POR_MES', 'AJUSTAR_MONTO'):
+        messages.error(request, "Opción de eliminación de mora no válida.")
+        candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+        return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
+
+    cero = decimal.Decimal('0.00')
     with transaction.atomic():
         factura = Factura.objects.select_for_update().get(id=factura_id)
-        monto_mora = factura.total_mora
-
+        monto_mora_anterior = factura.total_mora
+        cargos_actuales = list(
+            factura.moras.select_for_update().order_by('anio_aplicado', 'mes_aplicado', 'id')
+        )
         recibos_activos = list(
             factura.recibos.select_for_update().filter(estado='ACTIVO').order_by('fecha_pago', 'id')
         )
+
+        monto_condonado = cero
+        detalle_modo = ""
+
+        if monto_mora_anterior > cero:
+            if modo == 'TODO':
+                monto_condonado = monto_mora_anterior
+                factura.moras.all().delete()
+                detalle_modo = "Condonación total"
+            elif modo == 'POR_MES':
+                mora_ids_raw = request.POST.getlist('mora_ids')
+                mora_ids = set()
+                for mid in mora_ids_raw:
+                    try:
+                        mora_ids.add(int(mid))
+                    except (TypeError, ValueError):
+                        continue
+                seleccionadas = [c for c in cargos_actuales if c.id in mora_ids]
+                if not seleccionadas:
+                    messages.error(request, "Debes seleccionar al menos un mes de mora para eliminar.")
+                    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+                    return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
+                monto_condonado = sum((decimal.Decimal(str(c.monto)) for c in seleccionadas), cero)
+                meses_desc = ", ".join(f"{c.mes_aplicado:02d}/{c.anio_aplicado}" for c in seleccionadas)
+                factura.moras.filter(id__in=[c.id for c in seleccionadas]).delete()
+                detalle_modo = f"Condonación por mes ({meses_desc})"
+            elif modo == 'AJUSTAR_MONTO':
+                monto_raw = (request.POST.get('monto_a_quitar') or '').strip().replace(',', '')
+                try:
+                    monto_a_quitar = decimal.Decimal(monto_raw).quantize(decimal.Decimal('0.01'))
+                except (decimal.InvalidOperation, ValueError):
+                    messages.error(request, "Ingresa un monto válido para quitar de la mora.")
+                    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+                    return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
+
+                if monto_a_quitar <= cero:
+                    messages.error(request, "El monto a quitar debe ser mayor a RD$ 0.00.")
+                    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+                    return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
+                if monto_a_quitar > monto_mora_anterior:
+                    messages.error(request, f"El monto a quitar (RD$ {monto_a_quitar:,.2f}) no puede superar la mora acumulada (RD$ {monto_mora_anterior:,.2f}).")
+                    candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
+                    return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
+
+                monto_condonado = monto_a_quitar
+                restante = monto_a_quitar
+                for c in cargos_actuales:
+                    if restante <= cero:
+                        break
+                    c_monto = decimal.Decimal(str(c.monto))
+                    if c_monto <= restante:
+                        restante -= c_monto
+                        c.delete()
+                    else:
+                        c.monto = c_monto - restante
+                        c.save(update_fields=['monto'])
+                        restante = cero
+                detalle_modo = f"Ajuste parcial (de ${monto_mora_anterior:,.2f} a ${(monto_mora_anterior - monto_condonado):,.2f})"
+
+        mora_restante = factura.total_mora
+        factura.mora_exonerada = (mora_restante <= cero)
+
+        # Recalcular distribución de abonos activos (1. Mora restante, 2. Servicios, 3. Renta)
+        mora_pend = mora_restante
+        serv_pend = factura.total_servicios
+        renta_pend = factura.total_renta
+        recibos_a_actualizar = []
+        for r in recibos_activos:
+            pago = decimal.Decimal(str(r.monto_pagado or '0.00'))
+            nuevo_mora = min(pago, mora_pend)
+            mora_pend = max(cero, mora_pend - nuevo_mora)
+            rem1 = max(cero, pago - nuevo_mora)
+            nuevo_serv = min(rem1, serv_pend)
+            serv_pend = max(cero, serv_pend - nuevo_serv)
+            rem2 = max(cero, rem1 - nuevo_serv)
+            nuevo_renta = min(rem2, renta_pend)
+            renta_pend = max(cero, renta_pend - nuevo_renta)
+            sobrante = max(cero, rem2 - nuevo_renta)
+            if sobrante > cero:
+                nuevo_renta += sobrante
+
+            if nuevo_mora > cero:
+                nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = r.calcular_reparto_mora(nuevo_mora)
+            else:
+                nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = cero, cero, r.politica_mora_aplicada, cero
+
+            cambio = (
+                (r.monto_a_mora or cero) != nuevo_mora
+                or (r.monto_a_servicios or cero) != nuevo_serv
+                or (r.monto_a_renta or cero) != nuevo_renta
+                or (r.monto_mora_propietario or cero) != nuevo_m_prop
+                or (r.monto_mora_agencia or cero) != nuevo_m_ag
+            )
+            if cambio:
+                recibos_a_actualizar.append((r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag))
+
         prop_inmueble = getattr(getattr(getattr(factura, 'contrato', None), 'propiedad', None), 'propietario_inmueble', None)
         if prop_inmueble:
-            for r in recibos_activos:
-                if (r.monto_a_mora or decimal.Decimal('0.00')) > decimal.Decimal('0.00') and r.fecha_pago:
+            for r, *_ in recibos_a_actualizar:
+                if (r.monto_a_mora or cero) > cero and r.fecha_pago:
                     ya_liquidado = LiquidacionPropietario.objects.filter(
                         propietario_inmueble=prop_inmueble,
                         periodo_mes=r.fecha_pago.month,
@@ -575,6 +681,7 @@ def quitar_mora_factura(request, factura_id):
                         estado='PAGADO',
                     ).exists()
                     if ya_liquidado:
+                        transaction.set_rollback(True)
                         messages.error(
                             request,
                             f"No se puede quitar la mora de la factura #{factura.id} porque el recibo #{r.id} ya pertenece a una liquidación pagada al propietario."
@@ -582,48 +689,24 @@ def quitar_mora_factura(request, factura_id):
                         candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
                         return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
 
-        factura.moras.all().delete()
-        factura.mora_exonerada = True
-
-        # Recalcular distribución de abonos activos sin mora (1. Servicios, 2. Renta)
-        cero = decimal.Decimal('0.00')
-        serv_pend = factura.total_servicios
-        renta_pend = factura.total_renta
-        recibos_recalculados = 0
-        for r in recibos_activos:
-            pago = decimal.Decimal(str(r.monto_pagado or '0.00'))
-            nuevo_serv = min(pago, serv_pend)
-            serv_pend = max(cero, serv_pend - nuevo_serv)
-            rem = max(cero, pago - nuevo_serv)
-            nuevo_renta = min(rem, renta_pend)
-            renta_pend = max(cero, renta_pend - nuevo_renta)
-            sobrante = max(cero, rem - nuevo_renta)
-            if sobrante > cero:
-                nuevo_renta += sobrante
-
-            cambio = (
-                (r.monto_a_mora or cero) != cero
-                or (r.monto_a_servicios or cero) != nuevo_serv
-                or (r.monto_a_renta or cero) != nuevo_renta
-                or (r.monto_mora_propietario or cero) != cero
-                or (r.monto_mora_agencia or cero) != cero
-            )
-            if cambio:
-                r.monto_a_mora = cero
-                r.monto_a_servicios = nuevo_serv
-                r.monto_a_renta = nuevo_renta
-                r.monto_mora_propietario = cero
-                r.monto_mora_agencia = cero
-                r.porcentaje_mora_agencia_aplicado = cero
-                r.save(update_fields=[
-                    'monto_a_mora',
-                    'monto_a_servicios',
-                    'monto_a_renta',
-                    'monto_mora_propietario',
-                    'monto_mora_agencia',
-                    'porcentaje_mora_agencia_aplicado',
-                ])
-                recibos_recalculados += 1
+        for r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag in recibos_a_actualizar:
+            r.monto_a_mora = nuevo_mora
+            r.monto_a_servicios = nuevo_serv
+            r.monto_a_renta = nuevo_renta
+            r.monto_mora_propietario = nuevo_m_prop
+            r.monto_mora_agencia = nuevo_m_ag
+            r.politica_mora_aplicada = nueva_pol
+            r.porcentaje_mora_agencia_aplicado = nuevo_pct_ag
+            r.save(update_fields=[
+                'monto_a_mora',
+                'monto_a_servicios',
+                'monto_a_renta',
+                'monto_mora_propietario',
+                'monto_mora_agencia',
+                'politica_mora_aplicada',
+                'porcentaje_mora_agencia_aplicado',
+            ])
+        recibos_recalculados = len(recibos_a_actualizar)
 
         if factura.saldo_pendiente <= cero:
             factura.estado = 'PAGADA'
@@ -637,13 +720,19 @@ def quitar_mora_factura(request, factura_id):
         AuditLog.objects.create(
             accion='EDITAR',
             modulo='Factura',
-            descripcion=f"Mora condonada/removida de Factura #{factura.id} ({factura.contrato.inquilino.nombre}) por {request.user.username}. Monto condonado: ${monto_mora:,.2f}.{detalle_recalc}",
+            descripcion=f"Mora condonada/removida de Factura #{factura.id} ({factura.contrato.inquilino.nombre}) por {request.user.username}. {detalle_modo}. Monto condonado: ${monto_condonado:,.2f}. Mora restante: ${mora_restante:,.2f}.{detalle_recalc}",
             usuario=request.user,
             portafolio=portafolio
         )
 
-    if monto_mora > decimal.Decimal('0.00'):
-        messages.success(request, f"¡Mora de RD$ {monto_mora:,.2f} quitada exitosamente para la factura #{factura.id}!")
+    if monto_condonado > cero:
+        if mora_restante > cero:
+            messages.success(
+                request,
+                f"¡Se quitó RD$ {monto_condonado:,.2f} de mora en la factura #{factura.id}! Mora restante: RD$ {mora_restante:,.2f}."
+            )
+        else:
+            messages.success(request, f"¡Mora de RD$ {monto_condonado:,.2f} quitada exitosamente para la factura #{factura.id}!")
     elif recibos_recalculados > 0:
         messages.success(request, f"¡Distribución recalculada exitosamente en la factura #{factura.id} ({recibos_recalculados} recibo(s) ajustado(s) sin mora)!")
     else:

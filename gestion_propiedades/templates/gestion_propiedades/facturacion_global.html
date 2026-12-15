@@ -99,13 +99,9 @@
                                             <a href="{% url 'registrar_pago' factura.id %}" class="btn btn-sm btn-primary w-100">Registrar Pago</a>
                                             
                                             {% if factura.total_mora > 0 %}
-                                            <form action="{% url 'quitar_mora_factura' factura.id %}" method="POST" class="w-100" onsubmit="return confirm('¿Confirmas que deseas quitar la mora de ${{ factura.total_mora|dinero }} a esta factura?');">
-                                                {% csrf_token %}
-                                                <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                                                <button type="submit" class="btn btn-sm btn-outline-danger w-100 py-1" title="Quitar mora acumulada">
-                                                    🚫 Quitar Mora (${{ factura.total_mora|dinero }})
-                                                </button>
-                                            </form>
+                                            <button type="button" class="btn btn-sm btn-outline-danger w-100 py-1" data-bs-toggle="modal" data-bs-target="#modalQuitarMora{{ factura.id }}" title="Quitar o ajustar mora acumulada">
+                                                🚫 Quitar Mora (${{ factura.total_mora|dinero }})
+                                            </button>
                                             {% endif %}
 
                                             {% if factura.tiene_telefono_valido %}
@@ -188,6 +184,11 @@
                         </tbody>
                     </table>
                 </div>
+                {% for factura in facturas %}
+                    {% if factura.estado != 'PAGADA' and factura.estado != 'ANULADA' and factura.total_mora > 0 %}
+                        {% include 'gestion_propiedades/partials/modal_quitar_mora.html' with factura=factura %}
+                    {% endif %}
+                {% endfor %}
             </div>
 
             <!-- TAB RECIBOS -->
