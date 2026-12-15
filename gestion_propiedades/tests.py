@@ -1625,6 +1625,114 @@ class AlquiloTests(TestCase):
         self.assertEqual(rec.monto_a_mora, Decimal('1000.00'))
         self.assertEqual(rec.monto_a_renta, Decimal('1500.00'))
 
+    def test_editar_factura_superuser_permisos_moras_servicios_y_pagos(self):
+        factura = Factura.objects.create(
+            contrato=self.contrato1,
+            fecha_emision=date(2026, 10, 1),
+            fecha_vencimiento=date(2026, 10, 5),
+            monto_base=Decimal('10000.00'),
+            monto_renta=Decimal('10000.00'),
+            estado='ATRASADA',
+            concepto='Renta Octubre 2026',
+            mora_exonerada=True,
+        )
+        rec = ReciboPago.objects.create(factura=factura, fecha_pago=date(2026, 10, 10), monto_pagado=Decimal('2500.00'))
+        self.assertEqual(rec.monto_a_mora, Decimal('0.00'))
+        self.assertEqual(rec.monto_a_renta, Decimal('2500.00'))
+
+        url_edit = reverse('editar_factura_superuser', args=[factura.id])
+
+        # Usuario normal (no superuser) no puede acceder ni modificar
+        self.client.login(username='propietario1', password='password123')
+        resp_no = self.client.get(url_edit)
+        self.assertEqual(resp_no.status_code, 302)
+        self.client.post(url_edit, {'accion': 'eliminar_factura'})
+        self.assertTrue(Factura.objects.filter(id=factura.id).exists())
+
+        # Superusuario accede, restaura mora faltante, agrega servicio y edita renta
+        User.objects.create_superuser(username='superadmin_test', email='super@test.com', password='password123')
+        self.client.login(username='superadmin_test', password='password123')
+
+        html_pago = self.client.get(reverse('registrar_pago', args=[factura.id])).content.decode('utf-8')
+        self.assertIn(url_edit, html_pago)
+        self.assertEqual(self.client.get(url_edit).status_code, 200)
+
+        self.client.post(url_edit, {
+            'accion': 'guardar',
+            'concepto': 'Renta Octubre 2026 Corregida',
+            'fecha_emision': '2026-10-01',
+            'fecha_vencimiento': '2026-10-05',
+            'monto_renta': '11000.00',
+            'estado_factura': 'AUTO',
+            'extra_categoria[]': ['AGUA'],
+            'extra_concepto[]': ['Agua'],
+            'extra_monto[]': ['500.00'],
+            'new_mora_mes[]': ['10'],
+            'new_mora_anio[]': ['2026'],
+            'new_mora_monto[]': ['1000.00'],
+            f'recibo_accion_{rec.id}': 'mantener',
+            f'recibo_monto_{rec.id}': '2500.00',
+            f'recibo_fecha_{rec.id}': '2026-10-10',
+            f'recibo_metodo_{rec.id}': 'TRANSFERENCIA',
+        })
+
+        factura.refresh_from_db()
+        rec.refresh_from_db()
+        self.assertEqual(factura.concepto, 'Renta Octubre 2026 Corregida')
+        self.assertEqual(factura.total_renta, Decimal('11000.00'))
+        self.assertEqual(factura.total_servicios, Decimal('500.00'))
+        self.assertEqual(factura.monto_base, Decimal('11500.00'))
+        self.assertEqual(factura.total_mora, Decimal('1000.00'))
+        self.assertFalse(factura.mora_exonerada)
+        # Recibo redistribuido: 1000 mora, 500 servicios, 1000 renta
+        self.assertEqual(rec.monto_a_mora, Decimal('1000.00'))
+        self.assertEqual(rec.monto_a_servicios, Decimal('500.00'))
+        self.assertEqual(rec.monto_a_renta, Decimal('1000.00'))
+        self.assertTrue(AuditLog.objects.filter(modulo='Factura', accion='EDITAR', descripcion__icontains='Corregida').exists())
+
+        # Anular el recibo desde editar_factura_superuser
+        self.client.post(url_edit, {
+            'accion': 'guardar',
+            'concepto': factura.concepto,
+            'fecha_emision': '2026-10-01',
+            'fecha_vencimiento': '2026-10-05',
+            'monto_renta': '11000.00',
+            'estado_factura': 'AUTO',
+            f'recibo_accion_{rec.id}': 'anular',
+            f'recibo_monto_{rec.id}': '2500.00',
+            f'recibo_fecha_{rec.id}': '2026-10-10',
+            f'recibo_metodo_{rec.id}': 'TRANSFERENCIA',
+        })
+        rec.refresh_from_db()
+        self.assertEqual(rec.estado, 'ANULADO')
+
+        # Reactivar el recibo y luego anular la factura completa -> debe anular el recibo automáticamente
+        self.client.post(url_edit, {
+            'accion': 'guardar',
+            'concepto': factura.concepto,
+            'fecha_emision': '2026-10-01',
+            'fecha_vencimiento': '2026-10-05',
+            'monto_renta': '11000.00',
+            'estado_factura': 'AUTO',
+            f'recibo_accion_{rec.id}': 'reactivar',
+            f'recibo_monto_{rec.id}': '2500.00',
+            f'recibo_fecha_{rec.id}': '2026-10-10',
+            f'recibo_metodo_{rec.id}': 'TRANSFERENCIA',
+        })
+        rec.refresh_from_db()
+        self.assertEqual(rec.estado, 'ACTIVO')
+
+        self.client.post(url_edit, {'accion': 'anular_factura'})
+        factura.refresh_from_db()
+        rec.refresh_from_db()
+        self.assertEqual(factura.estado, 'ANULADA')
+        self.assertEqual(rec.estado, 'ANULADO')
+
+        # Eliminar factura definitivamente con registro en AuditLog
+        self.client.post(url_edit, {'accion': 'eliminar_factura'})
+        self.assertFalse(Factura.objects.filter(id=factura.id).exists())
+        self.assertTrue(AuditLog.objects.filter(modulo='Factura', accion='ELIMINAR', descripcion__icontains=f'Factura #{factura.id}').exists())
+
     def test_finalizar_contrato_permite_otras_deducciones_como_dias_transcurridos(self):
         self.contrato1.monto_deposito = Decimal('10000.00')
         self.contrato1.save(update_fields=['monto_deposito'])

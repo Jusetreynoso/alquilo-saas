@@ -529,6 +529,66 @@ def registrar_pago(request, factura_id):
     }
     return render(request, 'gestion_propiedades/registrar_pago.html', context)
 
+def _calcular_nuevas_imputaciones_recibos(factura, recibos_activos):
+    """Calcula la redistribución de abonos activos (1. Mora, 2. Servicios, 3. Renta)."""
+    cero = decimal.Decimal('0.00')
+    mora_pend = factura.total_mora
+    serv_pend = factura.total_servicios
+    renta_pend = factura.total_renta
+    recibos_a_actualizar = []
+    for r in recibos_activos:
+        pago = decimal.Decimal(str(r.monto_pagado or '0.00'))
+        nuevo_mora = min(pago, mora_pend)
+        mora_pend = max(cero, mora_pend - nuevo_mora)
+        rem1 = max(cero, pago - nuevo_mora)
+        nuevo_serv = min(rem1, serv_pend)
+        serv_pend = max(cero, serv_pend - nuevo_serv)
+        rem2 = max(cero, rem1 - nuevo_serv)
+        nuevo_renta = min(rem2, renta_pend)
+        renta_pend = max(cero, renta_pend - nuevo_renta)
+        sobrante = max(cero, rem2 - nuevo_renta)
+        if sobrante > cero:
+            nuevo_renta += sobrante
+
+        if nuevo_mora > cero:
+            nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = r.calcular_reparto_mora(nuevo_mora)
+        else:
+            nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = cero, cero, r.politica_mora_aplicada, cero
+
+        cambio = (
+            (r.monto_a_mora or cero) != nuevo_mora
+            or (r.monto_a_servicios or cero) != nuevo_serv
+            or (r.monto_a_renta or cero) != nuevo_renta
+            or (r.monto_mora_propietario or cero) != nuevo_m_prop
+            or (r.monto_mora_agencia or cero) != nuevo_m_ag
+        )
+        if cambio:
+            recibos_a_actualizar.append((r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag))
+    return recibos_a_actualizar
+
+
+def _aplicar_imputaciones_recibos(recibos_a_actualizar):
+    """Guarda los nuevos montos imputados en cada recibo modificado."""
+    for r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag in recibos_a_actualizar:
+        r.monto_a_mora = nuevo_mora
+        r.monto_a_servicios = nuevo_serv
+        r.monto_a_renta = nuevo_renta
+        r.monto_mora_propietario = nuevo_m_prop
+        r.monto_mora_agencia = nuevo_m_ag
+        r.politica_mora_aplicada = nueva_pol
+        r.porcentaje_mora_agencia_aplicado = nuevo_pct_ag
+        r.save(update_fields=[
+            'monto_a_mora',
+            'monto_a_servicios',
+            'monto_a_renta',
+            'monto_mora_propietario',
+            'monto_mora_agencia',
+            'politica_mora_aplicada',
+            'porcentaje_mora_agencia_aplicado',
+        ])
+    return len(recibos_a_actualizar)
+
+
 @login_required(login_url='/login/')
 def quitar_mora_factura(request, factura_id):
     """
@@ -637,38 +697,7 @@ def quitar_mora_factura(request, factura_id):
         factura.mora_exonerada = (mora_restante <= cero)
 
         # Recalcular distribución de abonos activos (1. Mora restante, 2. Servicios, 3. Renta)
-        mora_pend = mora_restante
-        serv_pend = factura.total_servicios
-        renta_pend = factura.total_renta
-        recibos_a_actualizar = []
-        for r in recibos_activos:
-            pago = decimal.Decimal(str(r.monto_pagado or '0.00'))
-            nuevo_mora = min(pago, mora_pend)
-            mora_pend = max(cero, mora_pend - nuevo_mora)
-            rem1 = max(cero, pago - nuevo_mora)
-            nuevo_serv = min(rem1, serv_pend)
-            serv_pend = max(cero, serv_pend - nuevo_serv)
-            rem2 = max(cero, rem1 - nuevo_serv)
-            nuevo_renta = min(rem2, renta_pend)
-            renta_pend = max(cero, renta_pend - nuevo_renta)
-            sobrante = max(cero, rem2 - nuevo_renta)
-            if sobrante > cero:
-                nuevo_renta += sobrante
-
-            if nuevo_mora > cero:
-                nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = r.calcular_reparto_mora(nuevo_mora)
-            else:
-                nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag = cero, cero, r.politica_mora_aplicada, cero
-
-            cambio = (
-                (r.monto_a_mora or cero) != nuevo_mora
-                or (r.monto_a_servicios or cero) != nuevo_serv
-                or (r.monto_a_renta or cero) != nuevo_renta
-                or (r.monto_mora_propietario or cero) != nuevo_m_prop
-                or (r.monto_mora_agencia or cero) != nuevo_m_ag
-            )
-            if cambio:
-                recibos_a_actualizar.append((r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag))
+        recibos_a_actualizar = _calcular_nuevas_imputaciones_recibos(factura, recibos_activos)
 
         prop_inmueble = getattr(getattr(getattr(factura, 'contrato', None), 'propiedad', None), 'propietario_inmueble', None)
         if prop_inmueble:
@@ -689,24 +718,7 @@ def quitar_mora_factura(request, factura_id):
                         candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
                         return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
 
-        for r, nuevo_mora, nuevo_serv, nuevo_renta, nuevo_m_prop, nuevo_m_ag, nueva_pol, nuevo_pct_ag in recibos_a_actualizar:
-            r.monto_a_mora = nuevo_mora
-            r.monto_a_servicios = nuevo_serv
-            r.monto_a_renta = nuevo_renta
-            r.monto_mora_propietario = nuevo_m_prop
-            r.monto_mora_agencia = nuevo_m_ag
-            r.politica_mora_aplicada = nueva_pol
-            r.porcentaje_mora_agencia_aplicado = nuevo_pct_ag
-            r.save(update_fields=[
-                'monto_a_mora',
-                'monto_a_servicios',
-                'monto_a_renta',
-                'monto_mora_propietario',
-                'monto_mora_agencia',
-                'politica_mora_aplicada',
-                'porcentaje_mora_agencia_aplicado',
-            ])
-        recibos_recalculados = len(recibos_a_actualizar)
+        recibos_recalculados = _aplicar_imputaciones_recibos(recibos_a_actualizar)
 
         if factura.saldo_pendiente <= cero:
             factura.estado = 'PAGADA'
@@ -2989,6 +3001,351 @@ def crear_factura_manual(request):
         'categorias_servicios': CargoAdicionalContrato.CATEGORIA_CHOICES,
     }
     return render(request, 'gestion_propiedades/crear_factura_manual.html', context)
+
+
+@login_required(login_url='/login/')
+def editar_factura_superuser(request, factura_id):
+    """
+    Herramienta exclusiva para el Superadministrador que permite corregir facturas existentes
+    (renta, fechas, concepto, servicios, cargos por mora y pagos/recibos) o anular/eliminar
+    la factura dejando registro completo en AuditLog.
+    """
+    if not request.user.is_superuser:
+        messages.error(
+            request,
+            "Acceso restringido. La edición o eliminación administrativa de facturas solo está permitida para el Superadministrador."
+        )
+        return redirect('lista_facturas_global')
+
+    from datetime import datetime
+    from django.db import transaction
+    from django.utils import timezone
+
+    factura = get_object_or_404(
+        Factura.objects.select_related('contrato', 'contrato__propiedad', 'contrato__inquilino', 'contrato__propiedad__portafolio'),
+        id=factura_id
+    )
+    portafolio = factura.contrato.propiedad.portafolio
+    next_url = request.POST.get('next') or request.GET.get('next') or ''
+
+    if request.method == 'POST':
+        accion = (request.POST.get('accion') or 'guardar').strip().lower()
+        cero = decimal.Decimal('0.00')
+
+        if accion == 'eliminar_factura':
+            with transaction.atomic():
+                fact_lock = Factura.objects.select_for_update().get(id=factura.id)
+                desc = (
+                    f"Superadmin {request.user.username} ELIMINÓ Factura #{fact_lock.id} "
+                    f"({fact_lock.concepto}) de {fact_lock.contrato.inquilino.nombre}. "
+                    f"Base: RD$ {fact_lock.monto_base:,.2f}, Mora: RD$ {fact_lock.total_mora:,.2f}, "
+                    f"Recibos asociados: {fact_lock.recibos.count()}."
+                )
+                fact_lock.delete()
+                AuditLog.objects.create(
+                    accion='ELIMINAR',
+                    modulo='Factura',
+                    descripcion=desc,
+                    usuario=request.user,
+                    portafolio=portafolio,
+                )
+            messages.success(request, f"🗑️ Factura #{factura_id} eliminada definitivamente y registrada en Auditoría.")
+            return redireccion_segura(request, reverse('lista_facturas_global'), url=next_url)
+
+        if accion == 'anular_factura':
+            with transaction.atomic():
+                fact_lock = Factura.objects.select_for_update().get(id=factura.id)
+                fact_lock.estado = 'ANULADA'
+                fact_lock.save(update_fields=['estado'])
+                recibos_anulados = fact_lock.recibos.filter(estado='ACTIVO').update(
+                    estado='ANULADO',
+                    anulado_por=request.user,
+                    anulado_en=timezone.now(),
+                    motivo_anulacion=f'Factura #{fact_lock.id} anulada por Superadministrador',
+                )
+                AuditLog.objects.create(
+                    accion='ANULAR',
+                    modulo='Factura',
+                    descripcion=f"Superadmin {request.user.username} anuló Factura #{fact_lock.id} ({fact_lock.concepto}). Recibos activos anulados automáticamente: {recibos_anulados}.",
+                    usuario=request.user,
+                    portafolio=portafolio,
+                )
+            messages.success(request, f"🚫 Factura #{factura.id} marcada como ANULADA (recibos anulados: {recibos_anulados}).")
+            return redireccion_segura(request, reverse('editar_factura_superuser', args=[factura.id]), url=next_url)
+
+        # Acción principal: guardar correcciones de factura, servicios, moras y recibos
+        with transaction.atomic():
+            fact_lock = Factura.objects.select_for_update().get(id=factura.id)
+            cambios = []
+
+            concepto_nuevo = (request.POST.get('concepto') or '').strip()
+            if concepto_nuevo and concepto_nuevo != fact_lock.concepto:
+                cambios.append(f"Concepto: '{fact_lock.concepto}' -> '{concepto_nuevo}'")
+                fact_lock.concepto = concepto_nuevo
+
+            try:
+                f_emision = datetime.strptime(request.POST.get('fecha_emision', ''), '%Y-%m-%d').date()
+                if f_emision != fact_lock.fecha_emision:
+                    cambios.append(f"Emisión: {fact_lock.fecha_emision} -> {f_emision}")
+                    fact_lock.fecha_emision = f_emision
+            except Exception:
+                pass
+
+            try:
+                f_venc = datetime.strptime(request.POST.get('fecha_vencimiento', ''), '%Y-%m-%d').date()
+                if f_venc != fact_lock.fecha_vencimiento:
+                    cambios.append(f"Vencimiento: {fact_lock.fecha_vencimiento} -> {f_venc}")
+                    fact_lock.fecha_vencimiento = f_venc
+            except Exception:
+                pass
+
+            try:
+                monto_renta_nuevo = decimal.Decimal(
+                    str(request.POST.get('monto_renta', fact_lock.total_renta)).replace(',', '').strip()
+                ).quantize(decimal.Decimal('0.01'))
+                if monto_renta_nuevo < cero:
+                    monto_renta_nuevo = cero
+            except Exception:
+                monto_renta_nuevo = fact_lock.total_renta
+
+            if monto_renta_nuevo != fact_lock.total_renta:
+                cambios.append(f"Renta: RD$ {fact_lock.total_renta:,.2f} -> RD$ {monto_renta_nuevo:,.2f}")
+            fact_lock.monto_renta = monto_renta_nuevo
+
+            # 1. Servicios existentes
+            for det in list(fact_lock.detalles_servicios.select_for_update().all()):
+                if request.POST.get(f'serv_eliminar_{det.id}') == 'on':
+                    cambios.append(f"Servicio eliminado: {det.concepto} (RD$ {det.monto:,.2f})")
+                    det.delete()
+                    continue
+                cat_s = request.POST.get(f'serv_categoria_{det.id}', det.categoria)
+                con_s = (request.POST.get(f'serv_concepto_{det.id}') or det.concepto).strip()
+                try:
+                    mon_s = decimal.Decimal(
+                        str(request.POST.get(f'serv_monto_{det.id}', det.monto)).replace(',', '').strip()
+                    ).quantize(decimal.Decimal('0.01'))
+                except Exception:
+                    mon_s = det.monto
+                if mon_s <= cero:
+                    cambios.append(f"Servicio eliminado (monto 0): {det.concepto}")
+                    det.delete()
+                elif cat_s != det.categoria or con_s != det.concepto or mon_s != det.monto:
+                    cambios.append(f"Servicio '{det.concepto}' ajustado a RD$ {mon_s:,.2f}")
+                    det.categoria = cat_s
+                    det.concepto = con_s
+                    det.monto = mon_s
+                    det.save(update_fields=['categoria', 'concepto', 'monto'])
+
+            # Nuevos servicios
+            extra_cat = request.POST.getlist('extra_categoria[]')
+            extra_con = request.POST.getlist('extra_concepto[]')
+            extra_mon = request.POST.getlist('extra_monto[]')
+            for cat, con, mon in zip(extra_cat, extra_con, extra_mon):
+                try:
+                    m_val = decimal.Decimal(str(mon).replace(',', '').strip()).quantize(decimal.Decimal('0.01'))
+                except Exception:
+                    continue
+                if m_val > cero:
+                    DetalleFacturaServicio.objects.create(
+                        factura=fact_lock,
+                        categoria=cat or 'OTRO',
+                        concepto=(con or 'Servicio Adicional').strip(),
+                        monto=m_val,
+                    )
+                    cambios.append(f"Servicio agregado: {(con or 'Servicio Adicional').strip()} (RD$ {m_val:,.2f})")
+
+            total_servicios = sum(
+                (decimal.Decimal(str(d.monto)) for d in fact_lock.detalles_servicios.all()),
+                cero
+            )
+            fact_lock.monto_servicios = total_servicios
+            fact_lock.monto_base = fact_lock.monto_renta + total_servicios
+
+            # 2. Moras existentes
+            for mora in list(fact_lock.moras.select_for_update().order_by('anio_aplicado', 'mes_aplicado', 'id')):
+                if request.POST.get(f'mora_eliminar_{mora.id}') == 'on':
+                    cambios.append(f"Mora eliminada: {mora.mes_aplicado:02d}/{mora.anio_aplicado} (RD$ {mora.monto:,.2f})")
+                    mora.delete()
+                    continue
+                try:
+                    m_monto = decimal.Decimal(
+                        str(request.POST.get(f'mora_monto_{mora.id}', mora.monto)).replace(',', '').strip()
+                    ).quantize(decimal.Decimal('0.01'))
+                except Exception:
+                    m_monto = mora.monto
+                try:
+                    m_mes = max(1, min(12, int(request.POST.get(f'mora_mes_{mora.id}', mora.mes_aplicado))))
+                except Exception:
+                    m_mes = mora.mes_aplicado
+                try:
+                    m_anio = int(request.POST.get(f'mora_anio_{mora.id}', mora.anio_aplicado))
+                except Exception:
+                    m_anio = mora.anio_aplicado
+
+                if m_monto <= cero:
+                    cambios.append(f"Mora eliminada (monto 0): {mora.mes_aplicado:02d}/{mora.anio_aplicado}")
+                    mora.delete()
+                elif m_monto != mora.monto or m_mes != mora.mes_aplicado or m_anio != mora.anio_aplicado:
+                    cambios.append(f"Mora {mora.mes_aplicado:02d}/{mora.anio_aplicado} ajustada -> {m_mes:02d}/{m_anio} (RD$ {m_monto:,.2f})")
+                    mora.monto = m_monto
+                    mora.mes_aplicado = m_mes
+                    mora.anio_aplicado = m_anio
+                    mora.save(update_fields=['monto', 'mes_aplicado', 'anio_aplicado'])
+
+            # Nuevas moras
+            new_m_montos = request.POST.getlist('new_mora_monto[]')
+            new_m_meses = request.POST.getlist('new_mora_mes[]')
+            new_m_anios = request.POST.getlist('new_mora_anio[]')
+            hoy = date.today()
+            for n_mon, n_mes, n_anio in zip(new_m_montos, new_m_meses, new_m_anios):
+                try:
+                    m_val = decimal.Decimal(str(n_mon).replace(',', '').strip()).quantize(decimal.Decimal('0.01'))
+                except Exception:
+                    continue
+                if m_val <= cero:
+                    continue
+                try:
+                    mes_val = max(1, min(12, int(n_mes)))
+                except Exception:
+                    mes_val = hoy.month
+                try:
+                    anio_val = int(n_anio)
+                except Exception:
+                    anio_val = hoy.year
+                CargoMora.objects.create(
+                    factura=fact_lock,
+                    monto=m_val,
+                    mes_aplicado=mes_val,
+                    anio_aplicado=anio_val,
+                )
+                cambios.append(f"Mora agregada: {mes_val:02d}/{anio_val} (RD$ {m_val:,.2f})")
+
+            if fact_lock.total_mora > cero:
+                fact_lock.mora_exonerada = False
+            else:
+                fact_lock.mora_exonerada = (request.POST.get('mora_exonerada') == 'on')
+
+            # 3. Pagos / Recibos existentes
+            for rec in list(fact_lock.recibos.select_for_update().order_by('fecha_pago', 'id')):
+                rec_accion = (request.POST.get(f'recibo_accion_{rec.id}') or 'mantener').strip().lower()
+                if rec_accion == 'eliminar':
+                    cambios.append(f"Recibo #{rec.id} eliminado (RD$ {rec.monto_pagado:,.2f})")
+                    rec.delete()
+                    continue
+
+                if rec_accion == 'anular' and rec.estado == 'ACTIVO':
+                    rec.estado = 'ANULADO'
+                    rec.anulado_por = request.user
+                    rec.anulado_en = timezone.now()
+                    rec.motivo_anulacion = (request.POST.get(f'recibo_motivo_{rec.id}') or '').strip() or 'Anulado por Superadministrador'
+                    rec.save(update_fields=['estado', 'anulado_por', 'anulado_en', 'motivo_anulacion'])
+                    cambios.append(f"Recibo #{rec.id} anulado")
+                elif rec_accion == 'reactivar' and rec.estado == 'ANULADO':
+                    rec.estado = 'ACTIVO'
+                    rec.anulado_por = None
+                    rec.anulado_en = None
+                    rec.save(update_fields=['estado', 'anulado_por', 'anulado_en'])
+                    cambios.append(f"Recibo #{rec.id} reactivado")
+
+                # Edición de monto/fecha/método/referencia del recibo
+                rec_fields = []
+                try:
+                    r_monto = decimal.Decimal(
+                        str(request.POST.get(f'recibo_monto_{rec.id}', rec.monto_pagado)).replace(',', '').strip()
+                    ).quantize(decimal.Decimal('0.01'))
+                    if r_monto > cero and r_monto != rec.monto_pagado:
+                        cambios.append(f"Recibo #{rec.id} monto: RD$ {rec.monto_pagado:,.2f} -> RD$ {r_monto:,.2f}")
+                        rec.monto_pagado = r_monto
+                        rec_fields.append('monto_pagado')
+                except Exception:
+                    pass
+                try:
+                    r_fecha = datetime.strptime(request.POST.get(f'recibo_fecha_{rec.id}', ''), '%Y-%m-%d').date()
+                    if r_fecha != rec.fecha_pago:
+                        cambios.append(f"Recibo #{rec.id} fecha: {rec.fecha_pago} -> {r_fecha}")
+                        rec.fecha_pago = r_fecha
+                        rec_fields.append('fecha_pago')
+                except Exception:
+                    pass
+                r_metodo = request.POST.get(f'recibo_metodo_{rec.id}', rec.metodo_pago)
+                if r_metodo in dict(ReciboPago.METODO_CHOICES) and r_metodo != rec.metodo_pago:
+                    rec.metodo_pago = r_metodo
+                    rec_fields.append('metodo_pago')
+                r_ref = (request.POST.get(f'recibo_referencia_{rec.id}') or '').strip() or None
+                if r_ref != rec.referencia_transaccion:
+                    rec.referencia_transaccion = r_ref
+                    rec_fields.append('referencia_transaccion')
+                if rec_fields:
+                    rec.save(update_fields=rec_fields)
+
+            # Redistribuir todos los recibos activos tras los cambios
+            recibos_activos = list(fact_lock.recibos.select_for_update().filter(estado='ACTIVO').order_by('fecha_pago', 'id'))
+            recibos_a_actualizar = _calcular_nuevas_imputaciones_recibos(fact_lock, recibos_activos)
+            recibos_recalc = _aplicar_imputaciones_recibos(recibos_a_actualizar)
+
+            # Actualizar estado de la factura si no está ANULADA (o si se reactiva desde ANULADA)
+            estado_manual = (request.POST.get('estado_factura') or '').strip().upper()
+            if estado_manual == 'ANULADA':
+                fact_lock.estado = 'ANULADA'
+                anulados_auto = fact_lock.recibos.filter(estado='ACTIVO').update(
+                    estado='ANULADO',
+                    anulado_por=request.user,
+                    anulado_en=timezone.now(),
+                    motivo_anulacion=f'Factura #{fact_lock.id} anulada por Superadministrador',
+                )
+                if anulados_auto:
+                    cambios.append(f"Recibos anulados automáticamente al anular factura: {anulados_auto}")
+            else:
+                if fact_lock.saldo_pendiente <= cero:
+                    fact_lock.estado = 'PAGADA'
+                elif fact_lock.fecha_vencimiento < hoy or fact_lock.total_mora > cero:
+                    fact_lock.estado = 'ATRASADA'
+                else:
+                    fact_lock.estado = 'PENDIENTE'
+
+            fact_lock.save()
+
+            resumen_cambios = "; ".join(cambios) if cambios else "Actualización general de estado/distribución"
+            if recibos_recalc:
+                resumen_cambios += f" (Recibos recalculados: {recibos_recalc})"
+            AuditLog.objects.create(
+                accion='EDITAR',
+                modulo='Factura',
+                descripcion=f"Superadmin {request.user.username} modificó Factura #{fact_lock.id} ({fact_lock.contrato.inquilino.nombre}): {resumen_cambios}.",
+                usuario=request.user,
+                portafolio=portafolio,
+            )
+
+        messages.success(request, f"✅ Factura #{factura.id} actualizada correctamente y registrada en Auditoría.")
+        return redireccion_segura(request, reverse('editar_factura_superuser', args=[factura.id]), url=next_url)
+
+    # GET: preparar contexto
+    prop_inmueble = getattr(factura.contrato.propiedad, 'propietario_inmueble', None)
+    tiene_liquidacion_pagada = False
+    if prop_inmueble:
+        for r in factura.recibos.filter(estado='ACTIVO'):
+            if r.fecha_pago and LiquidacionPropietario.objects.filter(
+                propietario_inmueble=prop_inmueble,
+                periodo_mes=r.fecha_pago.month,
+                periodo_anio=r.fecha_pago.year,
+                estado='PAGADO',
+            ).exists():
+                tiene_liquidacion_pagada = True
+                break
+
+    context = {
+        'titulo_pagina': f'Modificar Factura #{factura.id} (Superadmin)',
+        'factura': factura,
+        'detalles_servicios': factura.detalles_servicios.all().order_by('id'),
+        'moras': factura.moras.all().order_by('anio_aplicado', 'mes_aplicado', 'id'),
+        'recibos': factura.recibos.all().order_by('fecha_pago', 'id'),
+        'categorias_servicios': CargoAdicionalContrato.CATEGORIA_CHOICES,
+        'metodos_pago': ReciboPago.METODO_CHOICES,
+        'hoy': date.today(),
+        'next_url': next_url,
+        'tiene_liquidacion_pagada': tiene_liquidacion_pagada,
+    }
+    return render(request, 'gestion_propiedades/editar_factura_superuser.html', context)
 
 
 

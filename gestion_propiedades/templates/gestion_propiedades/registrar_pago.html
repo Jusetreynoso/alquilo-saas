@@ -18,6 +18,11 @@
                 </div>
                 <div>
                     👤 Inquilino: <span class="text-primary">{{ factura.contrato.inquilino.nombre }}</span>
+                    {% if request.user.is_superuser %}
+                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark ms-2" title="Modificar factura, moras o pagos (Superadmin)">
+                            🛠️ Modificar Factura
+                        </a>
+                    {% endif %}
                 </div>
             </div>
             <div class="card-body p-4">

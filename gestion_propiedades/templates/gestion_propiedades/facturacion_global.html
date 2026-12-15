@@ -134,6 +134,11 @@
                                             </button>
                                         </form>
                                     {% endif %}
+                                    {% if request.user.is_superuser %}
+                                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark w-100 mt-1 py-1" title="Modificar factura, moras o pagos (Superadmin)">
+                                            🛠️ Editar Factura
+                                        </a>
+                                    {% endif %}
                                 </td>
                             </tr>
                             

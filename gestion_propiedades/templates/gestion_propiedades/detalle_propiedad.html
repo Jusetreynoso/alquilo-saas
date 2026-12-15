@@ -743,6 +743,10 @@
                                         <button type="submit" class="btn btn-sm btn-warning fw-bold text-dark shadow-sm me-1" title="Recalcular abonos tras mora quitada">🔄 Recalcular Abonos</button>
                                     </form>
                                     {% endif %}
+
+                                    {% if request.user.is_superuser %}
+                                    <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark shadow-sm me-1" title="Modificar factura, moras o pagos (Superadmin)">🛠️</a>
+                                    {% endif %}
                                     
                                     {% for recibo in factura.recibos.all %}
                                         {% if recibo.comprobante_imagen %}
