@@ -452,10 +452,10 @@ class AlquiloTests(TestCase):
         url_get = reverse('finalizar_contrato', args=[self.contrato1.id])
         res_get = self.client.get(url_get)
         self.assertEqual(res_get.status_code, 200)
+        self.assertIn(f'value="{date.today().strftime("%Y-%m-%d")}"', res_get.content.decode('utf-8'))
         
-        # Procesamos la finalización con $3,000 de deducción por daños
+        # Procesamos la finalización con $3,000 de deducción por daños (sin enviar monto_deduccion_facturas manualmente)
         post_data = {
-            'monto_deduccion_facturas': '0.00',
             'monto_deduccion_danos': '3000.00',
             'fecha_liquidacion': date.today().strftime('%Y-%m-%d'),
             'metodo_devolucion': 'TRANSFERENCIA',
@@ -467,6 +467,7 @@ class AlquiloTests(TestCase):
         
         # Verificamos estado del contrato y propiedad
         self.contrato1.refresh_from_db()
+        self.propiedad1.refresh_from_db()
         self.assertFalse(self.contrato1.activo)
         self.assertEqual(self.propiedad1.estado, 'DISPONIBLE')
         
@@ -476,6 +477,22 @@ class AlquiloTests(TestCase):
         self.assertEqual(float(liq.monto_deduccion_danos), 3000.00)
         self.assertEqual(float(liq.monto_neto_devuelto), 17000.00) # 20,000 - 3,000 = 17,000
         self.assertEqual(liq.estado, 'DEVUELTO')
+
+        # Verificamos que el historial se conserve en la propiedad y en el perfil del inquilino
+        res_prop = self.client.get(reverse('detalle_propiedad', args=[self.propiedad1.id]))
+        self.assertEqual(res_prop.status_code, 200)
+        self.assertContains(res_prop, 'Historial de Inquilinos Anteriores')
+        self.assertContains(res_prop, self.inquilino1.nombre)
+
+        res_lista_inq = self.client.get(reverse('lista_inquilinos'))
+        self.assertEqual(res_lista_inq.status_code, 200)
+        self.assertContains(res_lista_inq, self.inquilino1.nombre)
+        self.assertContains(res_lista_inq, 'Histórico')
+
+        res_inq = self.client.get(reverse('detalle_inquilino', args=[self.inquilino1.id]))
+        self.assertEqual(res_inq.status_code, 200)
+        self.assertContains(res_inq, 'Comportamiento e Historial del Inquilino')
+        self.assertContains(res_inq, 'Ver Finiquito')
 
     def test_historial_precios_y_mapa_propiedades(self):
         # 1. Asignar coordenadas y precio sugerido a propiedad1

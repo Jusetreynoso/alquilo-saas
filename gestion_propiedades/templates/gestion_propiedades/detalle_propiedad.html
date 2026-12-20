@@ -376,6 +376,69 @@
             </div>
         </div>
 
+        <!-- Historial de Inquilinos Anteriores -->
+        <div class="card shadow-sm border-0 mb-4">
+            <div class="card-header bg-white fw-bold text-secondary py-3 d-flex justify-content-between align-items-center">
+                <span>📜 Historial de Inquilinos Anteriores</span>
+                <span class="badge bg-light text-secondary border">{{ contratos_anteriores|length }} registro(s)</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="px-3 py-2">Inquilino</th>
+                                <th class="py-2">Período</th>
+                                <th class="py-2">Renta</th>
+                                <th class="py-2">Finiquito / Daños</th>
+                                <th class="py-2 text-end px-3">Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for c_ant in contratos_anteriores %}
+                            <tr>
+                                <td class="px-3 py-2 fw-bold">
+                                    <a href="{% url 'detalle_inquilino' c_ant.inquilino.id %}" class="text-decoration-none text-primary">
+                                        👤 {{ c_ant.inquilino.nombre }}
+                                    </a>
+                                    <div class="text-muted fw-normal" style="font-size: 0.75rem;">{{ c_ant.inquilino.telefono }}</div>
+                                </td>
+                                <td class="py-2">
+                                    {{ c_ant.fecha_inicio|date:"d/m/Y" }} - {% if c_ant.fecha_fin %}{{ c_ant.fecha_fin|date:"d/m/Y" }}{% else %}N/D{% endif %}
+                                </td>
+                                <td class="py-2 fw-semibold">${{ c_ant.monto_renta|dinero }}</td>
+                                <td class="py-2">
+                                    {% if c_ant.liquidacion_deposito %}
+                                        <span class="badge {% if c_ant.liquidacion_deposito.estado == 'DEVUELTO' %}bg-success-subtle text-success border border-success-subtle{% elif c_ant.liquidacion_deposito.estado == 'RETENIDO_TOTAL' %}bg-warning-subtle text-dark border border-warning-subtle{% else %}bg-danger-subtle text-danger border border-danger-subtle{% endif %}">
+                                            {{ c_ant.liquidacion_deposito.get_estado_display }}
+                                        </span>
+                                        {% if c_ant.liquidacion_deposito.monto_deduccion_danos > 0 %}
+                                            <div class="text-danger mt-1" style="font-size: 0.75rem;">Daños: ${{ c_ant.liquidacion_deposito.monto_deduccion_danos|dinero }}</div>
+                                        {% endif %}
+                                    {% else %}
+                                        <span class="text-muted">Sin finiquito</span>
+                                    {% endif %}
+                                </td>
+                                <td class="py-2 text-end px-3">
+                                    <a href="{% url 'detalle_inquilino' c_ant.inquilino.id %}" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size: 0.75rem;">📊 Historial</a>
+                                    {% if c_ant.liquidacion_deposito %}
+                                        <a href="{% url 'imprimir_liquidacion_deposito' c_ant.id %}" target="_blank" class="btn btn-sm btn-outline-dark py-0 px-2 mt-1" style="font-size: 0.75rem;">📄 Finiquito</a>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="5" class="text-center py-4 text-muted">
+                                    No hay contratos finalizados registrados en el historial de esta propiedad.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <div class="card shadow-sm border-0 mb-4">
             <div class="card-header bg-white fw-bold text-secondary py-3 d-flex justify-content-between align-items-center">
                 <span>📋 Solicitudes de Alquiler</span>

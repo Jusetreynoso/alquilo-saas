@@ -685,7 +685,7 @@ class LiquidacionDepositoForm(forms.ModelForm):
             'monto_deduccion_danos': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0', 'placeholder': '0.00', 'oninput': 'calcularNetoDevolucion()'}),
             'monto_otras_deducciones': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0', 'placeholder': '0.00', 'oninput': 'calcularNetoDevolucion()'}),
             'concepto_otras_deducciones': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 10 días transcurridos, servicio de agua pendiente, limpieza...'}),
-            'fecha_liquidacion': forms.DateInput(attrs={'class': 'form-control', 'type': 'date', 'required': True}),
+            'fecha_liquidacion': forms.DateInput(format='%Y-%m-%d', attrs={'class': 'form-control', 'type': 'date', 'required': True}),
             'metodo_devolucion': forms.Select(attrs={'class': 'form-select', 'required': True}),
             'referencia_pago': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: TXN-54321 / No. Cheque'}),
             'detalles_danos': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Explicación detallada de daños o arreglos aplicados...'}),
@@ -693,6 +693,7 @@ class LiquidacionDepositoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields['monto_deduccion_facturas'].required = False
         self.fields['monto_deduccion_danos'].required = False
         self.fields['monto_otras_deducciones'].required = False
         self.fields['concepto_otras_deducciones'].required = False

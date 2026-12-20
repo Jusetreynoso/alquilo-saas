@@ -266,8 +266,11 @@ def detalle_propiedad(request, propiedad_id):
     # Busca la propiedad, y si no existe o no es de él, da error 404
     propiedad = get_object_or_404(Propiedad, id=propiedad_id, portafolio__in=portafolios)
 
-    # 2. Buscar el Inquilino actual (Contrato Activo)
+    # 2. Buscar el Inquilino actual (Contrato Activo) y contratos anteriores
     contrato_activo = propiedad.contratos.filter(activo=True).first()
+    contratos_anteriores = propiedad.contratos.filter(activo=False).select_related(
+        'inquilino', 'liquidacion_deposito'
+    ).order_by('-fecha_fin', '-fecha_inicio')
 
     # 3. Historial de Facturas (De todos los contratos que haya tenido esta propiedad)
     facturas = Factura.objects.filter(contrato__propiedad=propiedad).order_by('-fecha_emision').prefetch_related('recibos', 'moras')
@@ -301,6 +304,7 @@ def detalle_propiedad(request, propiedad_id):
         'titulo_pagina': f'Detalle: {propiedad.nombre_o_numero}',
         'propiedad': propiedad,
         'contrato_activo': contrato_activo,
+        'contratos_anteriores': contratos_anteriores,
         'facturas': facturas,
         'mantenimientos': mantenimientos,
         'solicitudes': solicitudes,
@@ -1132,6 +1136,10 @@ def finalizar_contrato(request, contrato_id):
         ).distinct()
     
     contrato = get_object_or_404(Contrato, id=contrato_id, propiedad__portafolio__in=portafolios)
+
+    if LiquidacionDepositoInquilino.objects.filter(contrato=contrato).exists():
+        messages.info(request, 'Este contrato ya cuenta con un finiquito registrado.')
+        return redirect('imprimir_liquidacion_deposito', contrato_id=contrato.id)
     
     # Calcular facturas pendientes del contrato
     facturas_pendientes = Factura.objects.filter(
@@ -1246,6 +1254,8 @@ def finalizar_contrato(request, contrato_id):
 
             messages.success(request, f'Liquidación de depósito completada. El contrato de {contrato.inquilino.nombre} ha finalizado.')
             return redirect('imprimir_liquidacion_deposito', contrato_id=contrato.id)
+        else:
+            messages.error(request, 'No se pudo finalizar el contrato. Verifica los campos del formulario.')
     else:
         form = LiquidacionDepositoForm(initial={
             'monto_deduccion_facturas': total_deuda_facturas,
@@ -2604,11 +2614,20 @@ def crear_mantenimiento_global(request):
 @login_required(login_url='/login/')
 def lista_inquilinos(request):
     from .models import Inquilino
-    from django.db.models import Q
-    inquilinos = Inquilino.objects.filter(
-        Q(creado_por=request.user) | 
-        Q(contratos__propiedad__portafolio__propietario=request.user) |
-        Q(contratos__propiedad__portafolio__accesos__usuario=request.user)
+    from django.db.models import Q, Count
+
+    if request.user.is_superuser:
+        inquilinos_qs = Inquilino.objects.all()
+    else:
+        inquilinos_qs = Inquilino.objects.filter(
+            Q(creado_por=request.user) | 
+            Q(contratos__propiedad__portafolio__propietario=request.user) |
+            Q(contratos__propiedad__portafolio__accesos__usuario=request.user)
+        )
+
+    inquilinos = inquilinos_qs.annotate(
+        total_contratos=Count('contratos', distinct=True),
+        contratos_activos=Count('contratos', filter=Q(contratos__activo=True), distinct=True),
     ).distinct().order_by('nombre')
     
     context = {
@@ -2639,14 +2658,17 @@ def editar_inquilino(request, inquilino_id):
     from .forms import InquilinoForm
     from .models import Inquilino
     
-    portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user))
-    inquilino = get_object_or_404(
-        Inquilino.objects.filter(
-            Q(creado_por=request.user) | 
-            Q(contratos__propiedad__portafolio__in=portafolios)
-        ).distinct(),
-        id=inquilino_id
-    )
+    if request.user.is_superuser:
+        inquilino = get_object_or_404(Inquilino, id=inquilino_id)
+    else:
+        portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user))
+        inquilino = get_object_or_404(
+            Inquilino.objects.filter(
+                Q(creado_por=request.user) | 
+                Q(contratos__propiedad__portafolio__in=portafolios)
+            ).distinct(),
+            id=inquilino_id
+        )
     
     if request.method == 'POST':
         form = InquilinoForm(request.POST, instance=inquilino)
@@ -2664,17 +2686,76 @@ def editar_inquilino(request, inquilino_id):
 def detalle_inquilino(request, inquilino_id):
     from .models import Inquilino
     
-    portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user))
-    inquilino = get_object_or_404(
-        Inquilino.objects.filter(
-            Q(creado_por=request.user) | 
-            Q(contratos__propiedad__portafolio__in=portafolios)
-        ).distinct(),
-        id=inquilino_id
-    )
+    if request.user.is_superuser:
+        inquilino = get_object_or_404(Inquilino, id=inquilino_id)
+    else:
+        portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user))
+        inquilino = get_object_or_404(
+            Inquilino.objects.filter(
+                Q(creado_por=request.user) | 
+                Q(contratos__propiedad__portafolio__in=portafolios)
+            ).distinct(),
+            id=inquilino_id
+        )
     
     # Historial de contratos vinculados a este inquilino
-    contratos = inquilino.contratos.all().select_related('propiedad').order_by('-fecha_inicio')
+    contratos = inquilino.contratos.all().select_related('propiedad', 'liquidacion_deposito').order_by('-fecha_inicio')
+    facturas_historial = Factura.objects.filter(
+        contrato__inquilino=inquilino
+    ).select_related('contrato', 'contrato__propiedad').prefetch_related('moras', 'recibos').order_by('-fecha_emision', '-id')
+
+    total_facturas = 0
+    facturas_pagadas_count = 0
+    facturas_atrasadas_count = 0
+    facturas_con_mora_count = 0
+    total_mora_acumulada = decimal.Decimal('0.00')
+    total_pagado = decimal.Decimal('0.00')
+    deuda_historica_pendiente = decimal.Decimal('0.00')
+
+    for f in facturas_historial:
+        total_facturas += 1
+        mora_f = f.total_mora
+        if mora_f > 0:
+            facturas_con_mora_count += 1
+            total_mora_acumulada += mora_f
+        total_pagado += f.monto_pagado_total
+        if f.estado == 'PAGADA':
+            facturas_pagadas_count += 1
+        elif f.estado in ('PENDIENTE', 'ATRASADA') and f.saldo_pendiente > 0:
+            deuda_historica_pendiente += f.saldo_pendiente
+            if f.estado == 'ATRASADA':
+                facturas_atrasadas_count += 1
+
+    total_danos_retenidos = decimal.Decimal('0.00')
+    contratos_activos_count = 0
+    contratos_finalizados_count = 0
+    for c in contratos:
+        if c.activo:
+            contratos_activos_count += 1
+        else:
+            contratos_finalizados_count += 1
+        try:
+            if c.liquidacion_deposito and c.liquidacion_deposito.monto_deduccion_danos > 0:
+                total_danos_retenidos += c.liquidacion_deposito.monto_deduccion_danos
+        except LiquidacionDepositoInquilino.DoesNotExist:
+            pass
+
+    if total_facturas == 0 and not contratos:
+        comportamiento_nivel = 'NUEVO'
+        comportamiento_label = 'Sin Historial Previo'
+        comportamiento_badge = 'bg-secondary-subtle text-secondary border-secondary-subtle'
+    elif deuda_historica_pendiente > 0 and (facturas_atrasadas_count > 0 or total_danos_retenidos > 0):
+        comportamiento_nivel = 'RIESGO'
+        comportamiento_label = 'Con Deuda / Daños Pendientes'
+        comportamiento_badge = 'bg-danger-subtle text-danger border-danger-subtle'
+    elif facturas_con_mora_count > 0 or total_danos_retenidos > 0 or deuda_historica_pendiente > 0:
+        comportamiento_nivel = 'OBSERVACION'
+        comportamiento_label = 'Con Retrasos u Observaciones'
+        comportamiento_badge = 'bg-warning-subtle text-dark border-warning-subtle'
+    else:
+        comportamiento_nivel = 'EXCELENTE'
+        comportamiento_label = 'Excelente / Puntual'
+        comportamiento_badge = 'bg-success-subtle text-success border-success-subtle'
     
     total_adeudado = inquilino.total_deuda_pendiente
     balance_a_favor = inquilino.balance_a_favor
@@ -2683,6 +2764,22 @@ def detalle_inquilino(request, inquilino_id):
         'titulo_pagina': f'Perfil de Inquilino: {inquilino.nombre}',
         'inquilino': inquilino,
         'contratos': contratos,
+        'facturas_historial': facturas_historial,
+        'resumen_comportamiento': {
+            'nivel': comportamiento_nivel,
+            'label': comportamiento_label,
+            'badge': comportamiento_badge,
+            'contratos_activos': contratos_activos_count,
+            'contratos_finalizados': contratos_finalizados_count,
+            'total_facturas': total_facturas,
+            'facturas_pagadas': facturas_pagadas_count,
+            'facturas_atrasadas': facturas_atrasadas_count,
+            'facturas_con_mora': facturas_con_mora_count,
+            'total_mora': total_mora_acumulada,
+            'total_pagado': total_pagado,
+            'deuda_historica': deuda_historica_pendiente,
+            'total_danos': total_danos_retenidos,
+        },
         'total_adeudado': total_adeudado,
         'balance_a_favor': balance_a_favor,
     }

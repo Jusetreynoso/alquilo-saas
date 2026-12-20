@@ -35,6 +35,20 @@
             <!-- Formulario de Liquidación -->
             <form method="POST" action="{% url 'finalizar_contrato' contrato.id %}">
                 {% csrf_token %}
+                {{ form.monto_deduccion_facturas.as_hidden }}
+
+                {% if form.errors %}
+                <div class="alert alert-danger shadow-sm mb-4" role="alert">
+                    <strong>No se pudo finalizar el contrato. Revisa los siguientes campos:</strong>
+                    <ul class="mb-0 mt-1">
+                        {% for field, errors in form.errors.items %}
+                            {% for error in errors %}
+                                <li>{{ field }}: {{ error }}</li>
+                            {% endfor %}
+                        {% endfor %}
+                    </ul>
+                </div>
+                {% endif %}
 
                 <!-- Cuadros Resumen Financiero Dinámico -->
                 <div class="row g-3 mb-4">

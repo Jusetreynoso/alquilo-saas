@@ -20,6 +20,7 @@
                             <th class="py-3">Teléfonos</th>
                             <th class="py-3">Cédula / Pasaporte</th>
                             <th class="py-3">Fiador / Garante</th>
+                            <th class="py-3">Estado / Historial</th>
                             <th class="py-3 text-end px-4">Acciones</th>
                         </tr>
                     </thead>
@@ -53,14 +54,23 @@
                                     <span class="text-muted small">Sin fiador</span>
                                 {% endif %}
                             </td>
+                            <td class="py-3">
+                                {% if inquilino.contratos_activos > 0 %}
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">🟢 Activo ({{ inquilino.total_contratos }} contrato{{ inquilino.total_contratos|pluralize }})</span>
+                                {% elif inquilino.total_contratos > 0 %}
+                                    <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle px-2 py-1">📜 Histórico ({{ inquilino.total_contratos }} contrato{{ inquilino.total_contratos|pluralize }})</span>
+                                {% else %}
+                                    <span class="badge bg-light text-muted border px-2 py-1">Sin contratos</span>
+                                {% endif %}
+                            </td>
                             <td class="py-3 text-end px-4">
-                                <a href="{% url 'detalle_inquilino' inquilino.id %}" class="btn btn-sm btn-outline-primary me-1">👁️ Ver</a>
+                                <a href="{% url 'detalle_inquilino' inquilino.id %}" class="btn btn-sm btn-outline-primary me-1">👁️ Ver Historial</a>
                                 <a href="{% url 'editar_inquilino' inquilino.id %}" class="btn btn-sm btn-outline-secondary">✏️ Editar</a>
                             </td>
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="5" class="text-center py-5 text-muted">
+                            <td colspan="6" class="text-center py-5 text-muted">
                                 <h5>No tienes inquilinos registrados.</h5>
                                 <a href="{% url 'crear_inquilino' %}" class="btn btn-primary mt-2">+ Registrar Primer Inquilino</a>
                             </td>

@@ -98,9 +98,56 @@
         </div>
     </div>
 
-    <!-- Historial de Propiedades Alquiladas -->
+    <!-- Historial de Propiedades Alquiladas y Comportamiento -->
     <div class="col-md-8 mb-4">
-        <div class="card shadow-sm border-0 h-100">
+        <!-- Resumen de Comportamiento -->
+        <div class="card shadow-sm border-0 mb-4">
+            <div class="card-header bg-white fw-bold text-secondary py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span>📊 Comportamiento e Historial del Inquilino</span>
+                <span class="badge border px-3 py-2 {{ resumen_comportamiento.badge }}" style="font-size: 0.82rem;">
+                    {{ resumen_comportamiento.label }}
+                </span>
+            </div>
+            <div class="card-body">
+                <div class="row g-3 text-center">
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded bg-light border h-100">
+                            <div class="small text-muted">Contratos</div>
+                            <div class="fw-bold fs-5 text-dark">{{ resumen_comportamiento.contratos_activos }} act. / {{ resumen_comportamiento.contratos_finalizados }} fin.</div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded bg-light border h-100">
+                            <div class="small text-muted">Facturas Pagadas</div>
+                            <div class="fw-bold fs-5 text-success">{{ resumen_comportamiento.facturas_pagadas }} / {{ resumen_comportamiento.total_facturas }}</div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded bg-light border h-100">
+                            <div class="small text-muted">Moras Aplicadas</div>
+                            <div class="fw-bold fs-5 {% if resumen_comportamiento.facturas_con_mora > 0 %}text-warning{% else %}text-dark{% endif %}">
+                                {{ resumen_comportamiento.facturas_con_mora }} (${{ resumen_comportamiento.total_mora|dinero }})
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-sm-3">
+                        <div class="p-2 rounded bg-light border h-100">
+                            <div class="small text-muted">Daños Retenidos</div>
+                            <div class="fw-bold fs-5 {% if resumen_comportamiento.total_danos > 0 %}text-danger{% else %}text-dark{% endif %}">
+                                ${{ resumen_comportamiento.total_danos|dinero }}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {% if resumen_comportamiento.deuda_historica > 0 %}
+                <div class="alert alert-danger mt-3 mb-0 py-2 small">
+                    ⚠️ <strong>Deuda histórica pendiente (incluyendo contratos finalizados):</strong> RD${{ resumen_comportamiento.deuda_historica|dinero }}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card shadow-sm border-0 mb-4">
             <div class="card-header bg-white fw-bold text-secondary py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <div class="d-flex align-items-center gap-2">
                     <span>🏠 Historial de Contratos / Estancias</span>
@@ -199,6 +246,65 @@
                             <tr>
                                 <td colspan="5" class="text-center py-5 text-muted">
                                     Este inquilino no tiene contratos registrados en el historial.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Historial de Facturación y Pagos -->
+        <div class="card shadow-sm border-0">
+            <div class="card-header bg-white fw-bold text-secondary py-3 d-flex justify-content-between align-items-center">
+                <span>🧾 Historial de Facturación y Pagos</span>
+                <span class="small text-muted">Total pagado: <strong class="text-success">${{ resumen_comportamiento.total_pagado|dinero }}</strong></span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 small">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="px-4 py-2">Propiedad / Concepto</th>
+                                <th class="py-2">Vencimiento</th>
+                                <th class="py-2">Total</th>
+                                <th class="py-2">Mora</th>
+                                <th class="py-2">Estado</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for f in facturas_historial %}
+                            <tr>
+                                <td class="px-4 py-2">
+                                    <div class="fw-bold">{{ f.contrato.propiedad.nombre_o_numero }}</div>
+                                    <div class="text-muted">{{ f.concepto }}</div>
+                                </td>
+                                <td class="py-2">{{ f.fecha_vencimiento|date:"d/m/Y" }}</td>
+                                <td class="py-2 fw-semibold">${{ f.monto_total|dinero }}</td>
+                                <td class="py-2">
+                                    {% if f.total_mora > 0 %}
+                                        <span class="text-danger fw-bold">${{ f.total_mora|dinero }}</span>
+                                    {% else %}
+                                        <span class="text-muted">$0.00</span>
+                                    {% endif %}
+                                </td>
+                                <td class="py-2">
+                                    {% if f.estado == 'PAGADA' %}
+                                        <span class="badge bg-success-subtle text-success border border-success-subtle">Pagada</span>
+                                    {% elif f.estado == 'ATRASADA' %}
+                                        <span class="badge bg-danger">Atrasada (${{ f.saldo_pendiente|dinero }})</span>
+                                    {% elif f.estado == 'PENDIENTE' %}
+                                        <span class="badge bg-warning text-dark">Pendiente (${{ f.saldo_pendiente|dinero }})</span>
+                                    {% else %}
+                                        <span class="badge bg-secondary">Anulada</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="5" class="text-center py-4 text-muted">
+                                    No hay facturas registradas en el historial de este inquilino.
                                 </td>
                             </tr>
                             {% endfor %}
