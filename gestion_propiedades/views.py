@@ -18,7 +18,15 @@ import calendar
 import decimal
 from decimal import Decimal
 from django.db.models.functions import TruncMonth
-from .utils_rbac import propietario_requerido
+from .utils_rbac import (
+    propietario_requerido,
+    permiso_requerido,
+    usuario_tiene_permiso,
+    usuario_tiene_permiso_en_algun_portafolio,
+    portafolios_con_permiso,
+    mapa_permisos_portafolio,
+    PERMISOS_CATALOGO,
+)
 from collections import defaultdict
 
 logger = logging.getLogger(__name__)
@@ -313,6 +321,8 @@ def detalle_propiedad(request, propiedad_id):
         'total_adeudado': total_adeudado,
         'facturas_pendientes_count': facturas_pendientes_count,
         'balance_a_favor': balance_a_favor,
+        'puede_quitar_mora': usuario_tiene_permiso(request.user, propiedad.portafolio, 'quitar_mora'),
+        'puede_editar_factura': usuario_tiene_permiso(request.user, propiedad.portafolio, 'editar_factura'),
     }
     return render(request, 'gestion_propiedades/detalle_propiedad.html', context)
 
@@ -455,6 +465,8 @@ def registrar_pago(request, factura_id):
                     'idempotency_token': idempotency_token or str(uuid.uuid4()),
                     'datos_previos': datos_previos,
                     'alerta_duplicado': alerta_duplicado,
+                    'puede_quitar_mora': usuario_tiene_permiso(request.user, factura.contrato.propiedad.portafolio, 'quitar_mora'),
+                    'puede_editar_factura': usuario_tiene_permiso(request.user, factura.contrato.propiedad.portafolio, 'editar_factura'),
                 }
                 return render(request, 'gestion_propiedades/registrar_pago.html', context)
 
@@ -530,6 +542,8 @@ def registrar_pago(request, factura_id):
         'excedente_detectado': excedente_detectado,
         'excedente_monto': excedente_monto,
         'monto_intentado': monto_intentado,
+        'puede_quitar_mora': usuario_tiene_permiso(request.user, factura.contrato.propiedad.portafolio, 'quitar_mora'),
+        'puede_editar_factura': usuario_tiene_permiso(request.user, factura.contrato.propiedad.portafolio, 'editar_factura'),
     }
     return render(request, 'gestion_propiedades/registrar_pago.html', context)
 
@@ -605,17 +619,8 @@ def quitar_mora_factura(request, factura_id):
     factura = get_object_or_404(Factura, id=factura_id)
     portafolio = factura.contrato.propiedad.portafolio
 
-    from .models import AccesoPortafolio
-    es_superadmin = request.user.is_superuser
-    es_dueno_portafolio = portafolio.propietario == request.user
-    es_admin_portafolio = AccesoPortafolio.objects.filter(
-        portafolio=portafolio,
-        usuario=request.user,
-        rol='ADMINISTRADOR'
-    ).exists()
-
-    if not (es_superadmin or es_dueno_portafolio or es_admin_portafolio):
-        messages.error(request, "Acceso restringido: Solo el Administrador del portafolio o el Superadministrador pueden quitar o condonar cargos por mora.")
+    if not usuario_tiene_permiso(request.user, portafolio, 'quitar_mora'):
+        messages.error(request, "Acceso restringido: Solo el Administrador del portafolio o usuarios autorizados pueden quitar o condonar cargos por mora.")
         candidata = request.POST.get('next') or request.META.get('HTTP_REFERER') or ''
         return redireccion_segura(request, reverse('registrar_pago', args=[factura.id]), url=candidata)
 
@@ -829,14 +834,15 @@ def imprimir_recibo(request, recibo_id):
 # --- Agrega esto AL FINAL del archivo, después de imprimir_recibo ---
 
 @login_required(login_url='/login/')
-@propietario_requerido  # ESCUDO RBAC (Solo admins)
+@permiso_requerido('crear_propiedad')  # ESCUDO RBAC granular
 def crear_propiedad(request):
     # IMPORTACIÓN LOCAL (CRUCIAL):
     from .forms import PropiedadForm 
 
-    portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user)).distinct()
+    portafolios_habilitados = portafolios_con_permiso(request.user, 'crear_propiedad')
+    portafolios = Portafolio.objects.filter(id__in=[p.id for p in portafolios_habilitados])
     if not portafolios.exists():
-        return HttpResponse("Error: No tienes un portafolio asignado.")
+        return HttpResponse("Error: No tienes un portafolio asignado con permiso para crear propiedades.")
 
     portafolio_id = request.GET.get('portafolio_id') or request.POST.get('portafolio_id')
     portafolio_principal = None
@@ -993,26 +999,20 @@ def crear_contrato(request):
     return render(request, 'gestion_propiedades/form_generico.html', context)
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido(
+    'generar_facturas_masivas',
+    mensaje_error="Acceso restringido. La generación manual de facturas masivas solo está permitida para el Superadministrador o usuarios autorizados.",
+    redirect_to='dashboard',
+)
 def generar_facturas_masivas(request):
-    if not request.user.is_superuser:
-        messages.error(request, "Acceso restringido. La generación manual de facturas masivas solo está permitida para el Superadministrador.")
-        return redirect('dashboard')
-
-    # 1. Buscamos los portafolios del usuario (excluyendo cuentas canceladas)
-    if request.user.is_superuser:
-        portafolios = Portafolio.objects.filter(
-            propietario__is_active=True
-        ).exclude(
-            propietario__suscripcion__estado='CANCELADA'
-        ).distinct()
-    else:
-        portafolios = Portafolio.objects.filter(
-            Q(propietario=request.user) | Q(accesos__usuario=request.user),
-            propietario__is_active=True
-        ).exclude(
-            propietario__suscripcion__estado='CANCELADA'
-        ).distinct()
+    # 1. Buscamos los portafolios habilitados para el usuario (excluyendo cuentas canceladas)
+    portafolios_habilitados = portafolios_con_permiso(request.user, 'generar_facturas_masivas')
+    portafolios = Portafolio.objects.filter(
+        id__in=[p.id for p in portafolios_habilitados],
+        propietario__is_active=True
+    ).exclude(
+        propietario__suscripcion__estado='CANCELADA'
+    ).distinct()
 
     # 2. Buscamos contratos activos de propiedades no eliminadas
     contratos = Contrato.objects.filter(
@@ -2843,14 +2843,27 @@ def lista_facturas_global(request):
         recibos = base_recibos_query.select_related(
             'factura', 'factura__contrato__propiedad', 'factura__contrato__inquilino'
         ).order_by('-fecha_pago')[:50]
-    
+
+    permisos_por_portafolio = {
+        p.id: mapa_permisos_portafolio(request.user, p)
+        for p in portafolios
+    }
+    facturas_list = list(facturas)
+    for f in facturas_list:
+        perms = permisos_por_portafolio.get(f.contrato.propiedad.portafolio_id, {})
+        f.puede_quitar_mora_usuario = perms.get('quitar_mora', False)
+        f.puede_editar_factura_usuario = perms.get('editar_factura', False)
+        f.puede_prorratear_usuario = perms.get('prorratear_factura', False)
+
     context = {
         'titulo_pagina': 'Facturación y Pagos',
         'q_search': q_search,
         'portafolios': portafolios,
         'portafolio_id': str(portafolio_id),
-        'facturas': facturas,
+        'facturas': facturas_list,
         'recibos': recibos,
+        'puede_crear_factura_manual': usuario_tiene_permiso_en_algun_portafolio(request.user, 'crear_factura_manual'),
+        'puede_generar_facturas_masivas': usuario_tiene_permiso_en_algun_portafolio(request.user, 'generar_facturas_masivas'),
     }
     return render(request, 'gestion_propiedades/facturacion_global.html', context)
 
@@ -2864,6 +2877,10 @@ def prorratear_factura_inicial(request, factura_id):
     
     portafolios = Portafolio.objects.filter(Q(propietario=request.user) | Q(accesos__usuario=request.user))
     factura = get_object_or_404(Factura, id=factura_id, contrato__propiedad__portafolio__in=portafolios)
+
+    if not usuario_tiene_permiso(request.user, factura.contrato.propiedad.portafolio, 'prorratear_factura'):
+        messages.error(request, "Acceso restringido. No tienes permiso para prorratear facturas en este portafolio.")
+        return redirect('lista_facturas_global')
     
     if request.method == 'POST':
         # Validar de nuevo por seguridad que es elegible
@@ -2909,22 +2926,18 @@ def crear_factura_manual(request):
     con concepto y desglose personalizable.
     RESTRINGIDO EXCLUSIVAMENTE AL SUPERADMINISTRADOR para evitar duplicidades con el cron automático.
     """
-    if not request.user.is_superuser:
+    if not usuario_tiene_permiso_en_algun_portafolio(request.user, 'crear_factura_manual'):
         messages.error(
             request, 
-            "Acceso restringido. La generación manual de facturas solo está permitida para el Superadministrador para evitar duplicidades con el proceso automático de facturación."
+            "Acceso restringido. La generación manual de facturas solo está permitida para el Superadministrador o usuarios autorizados."
         )
         return redirect('lista_facturas_global')
 
     import json
     from datetime import datetime, timedelta
 
-    if request.user.is_superuser:
-        portafolios = Portafolio.objects.all().order_by('nombre')
-    else:
-        portafolios = Portafolio.objects.filter(
-            Q(propietario=request.user) | Q(accesos__usuario=request.user)
-        ).distinct().order_by('nombre')
+    portafolios_habilitados = portafolios_con_permiso(request.user, 'crear_factura_manual')
+    portafolios = Portafolio.objects.filter(id__in=[p.id for p in portafolios_habilitados]).order_by('nombre')
 
     portafolio_id_param = request.GET.get('portafolio_id') or request.POST.get('portafolio_id') or ''
 
@@ -3123,17 +3136,11 @@ def crear_factura_manual(request):
 @login_required(login_url='/login/')
 def editar_factura_superuser(request, factura_id):
     """
-    Herramienta exclusiva para el Superadministrador que permite corregir facturas existentes
+    Herramienta administrativa que permite corregir facturas existentes
     (renta, fechas, concepto, servicios, cargos por mora y pagos/recibos) o anular/eliminar
     la factura dejando registro completo en AuditLog.
+    Disponible para el Superadministrador y usuarios con el permiso `editar_factura`.
     """
-    if not request.user.is_superuser:
-        messages.error(
-            request,
-            "Acceso restringido. La edición o eliminación administrativa de facturas solo está permitida para el Superadministrador."
-        )
-        return redirect('lista_facturas_global')
-
     from datetime import datetime
     from django.db import transaction
     from django.utils import timezone
@@ -3143,6 +3150,14 @@ def editar_factura_superuser(request, factura_id):
         id=factura_id
     )
     portafolio = factura.contrato.propiedad.portafolio
+
+    if not usuario_tiene_permiso(request.user, portafolio, 'editar_factura'):
+        messages.error(
+            request,
+            "Acceso restringido. No tienes permiso para modificar o eliminar facturas en este portafolio."
+        )
+        return redirect('lista_facturas_global')
+
     next_url = request.POST.get('next') or request.GET.get('next') or ''
 
     if request.method == 'POST':
@@ -3653,6 +3668,194 @@ def saas_planes(request):
         
     context = {'titulo_pagina': 'Configurar Planes SaaS', 'planes': planes, 'form': form}
     return render(request, 'gestion_propiedades/saas_planes.html', context)
+
+
+@login_required(login_url='/login/')
+def saas_panel_permisos(request):
+    """
+    Panel exclusivo para el Superusuario que permite asignar o revocar permisos
+    granulares por usuario y portafolio sin necesidad de modificar código.
+    """
+    if not request.user.is_superuser:
+        messages.error(request, "Acceso restringido. El Panel de Permisos es exclusivo para el Superusuario.")
+        return redirect('dashboard')
+
+    from django.contrib.auth.models import User
+    from urllib.parse import urlencode
+    from .models import AccesoPortafolio, PermisoUsuarioPortafolio, AuditLog
+    from .utils_rbac import usuario_tiene_acceso_portafolio, obtener_permiso_default
+
+    if request.method == 'POST':
+        accion = (request.POST.get('accion') or 'guardar').strip().lower()
+        portafolio_id_post = request.POST.get('portafolio_id')
+        usuario_id_post = request.POST.get('usuario_id')
+        filtro_portafolio = (request.POST.get('filtro_portafolio') or 'TODOS').strip()
+        filtro_q = (request.POST.get('filtro_q') or '').strip()
+
+        portafolio_obj = get_object_or_404(Portafolio, id=portafolio_id_post)
+        usuario_obj = get_object_or_404(User, id=usuario_id_post)
+
+        if not usuario_tiene_acceso_portafolio(usuario_obj, portafolio_obj):
+            messages.error(request, f"El usuario {usuario_obj.username} no pertenece al portafolio {portafolio_obj.nombre}.")
+        elif accion == 'restaurar':
+            eliminados, _ = PermisoUsuarioPortafolio.objects.filter(
+                portafolio=portafolio_obj,
+                usuario=usuario_obj,
+            ).delete()
+            if eliminados:
+                AuditLog.objects.create(
+                    portafolio=portafolio_obj,
+                    usuario=request.user,
+                    accion='RESTAURAR_PERMISOS',
+                    modulo='SEGURIDAD',
+                    descripcion=f"Superadmin {request.user.username} restauró los permisos por defecto del rol para {usuario_obj.username} en {portafolio_obj.nombre}."
+                )
+                messages.success(request, f"Permisos de {usuario_obj.get_full_name() or usuario_obj.username} restaurados a los valores por defecto de su rol.")
+            else:
+                messages.info(request, f"{usuario_obj.username} ya utilizaba los permisos por defecto de su rol.")
+        else:
+            perm_obj, _ = PermisoUsuarioPortafolio.objects.get_or_create(
+                portafolio=portafolio_obj,
+                usuario=usuario_obj,
+            )
+            cambios = []
+            for p_def in PERMISOS_CATALOGO:
+                campo = p_def['campo']
+                nuevo_val = f"perm_{p_def['codigo']}" in request.POST
+                setattr(perm_obj, campo, nuevo_val)
+                cambios.append(f"{p_def['codigo']}={'SÍ' if nuevo_val else 'NO'}")
+            perm_obj.actualizado_por = request.user
+            perm_obj.save()
+
+            AuditLog.objects.create(
+                portafolio=portafolio_obj,
+                usuario=request.user,
+                accion='ACTUALIZAR_PERMISOS',
+                modulo='SEGURIDAD',
+                descripcion=(
+                    f"Superadmin {request.user.username} actualizó permisos de {usuario_obj.username} "
+                    f"en {portafolio_obj.nombre}: {', '.join(cambios)}."
+                )
+            )
+            messages.success(
+                request,
+                f"Permisos guardados para {usuario_obj.get_full_name() or usuario_obj.username} en {portafolio_obj.nombre}."
+            )
+
+        params = {}
+        if filtro_portafolio and filtro_portafolio != 'TODOS':
+            params['portafolio_id'] = filtro_portafolio
+        if filtro_q:
+            params['q'] = filtro_q
+        base_url = reverse('saas_panel_permisos')
+        if params:
+            return redirect(f"{base_url}?{urlencode(params)}")
+        return redirect(base_url)
+
+    portafolio_id = (request.GET.get('portafolio_id') or 'TODOS').strip()
+    q_search = (request.GET.get('q') or '').strip()
+
+    todos_portafolios = Portafolio.objects.select_related('propietario').order_by('nombre')
+    portafolios_filtrados = todos_portafolios
+    if portafolio_id != 'TODOS' and portafolio_id.isdigit():
+        portafolios_filtrados = portafolios_filtrados.filter(id=int(portafolio_id))
+
+    permisos_existentes = {
+        (p.portafolio_id, p.usuario_id): p
+        for p in PermisoUsuarioPortafolio.objects.select_related('actualizado_por')
+    }
+
+    bloques_portafolio = []
+    total_usuarios_mostrados = 0
+
+    for port in portafolios_filtrados:
+        miembros = []
+        vistos = set()
+
+        # 1. Propietario del portafolio
+        if port.propietario:
+            miembros.append({
+                'usuario': port.propietario,
+                'rol_codigo': 'PROPIETARIO',
+                'rol_label': 'Propietario / Admin Principal',
+                'rol_badge': 'bg-primary',
+            })
+            vistos.add(port.propietario_id)
+
+        # 2. Accesos (Administradores y Asistentes)
+        accesos = AccesoPortafolio.objects.filter(portafolio=port).select_related('usuario').order_by('rol', 'usuario__first_name', 'usuario__username')
+        for acc in accesos:
+            if acc.usuario_id in vistos:
+                continue
+            vistos.add(acc.usuario_id)
+            if acc.rol == 'ADMINISTRADOR':
+                miembros.append({
+                    'usuario': acc.usuario,
+                    'rol_codigo': 'ADMINISTRADOR',
+                    'rol_label': 'Administrador del Portafolio',
+                    'rol_badge': 'bg-info text-dark',
+                })
+            else:
+                miembros.append({
+                    'usuario': acc.usuario,
+                    'rol_codigo': 'ASISTENTE',
+                    'rol_label': 'Asistente',
+                    'rol_badge': 'bg-secondary',
+                })
+
+        usuarios_bloque = []
+        q_lower = q_search.lower()
+        for m in miembros:
+            u = m['usuario']
+            if q_lower:
+                texto_busqueda = f"{port.nombre} {u.username} {u.email} {u.first_name} {u.last_name}".lower()
+                if q_lower not in texto_busqueda:
+                    continue
+
+            perm_obj = permisos_existentes.get((port.id, u.id))
+            tiene_personalizacion = perm_obj is not None
+            permisos_items = []
+            for p_def in PERMISOS_CATALOGO:
+                val_default = obtener_permiso_default(u, port, p_def['codigo'])
+                val_custom = getattr(perm_obj, p_def['campo'], None) if perm_obj else None
+                val_efectivo = True if u.is_superuser else (bool(val_custom) if val_custom is not None else val_default)
+                permisos_items.append({
+                    'codigo': p_def['codigo'],
+                    'nombre': p_def['nombre'],
+                    'descripcion': p_def['descripcion'],
+                    'icono': p_def['icono'],
+                    'valor_efectivo': val_efectivo,
+                    'valor_default': val_default,
+                    'es_personalizado': val_custom is not None and val_custom != val_default,
+                })
+
+            usuarios_bloque.append({
+                'usuario': u,
+                'rol_codigo': m['rol_codigo'],
+                'rol_label': m['rol_label'],
+                'rol_badge': m['rol_badge'],
+                'tiene_personalizacion': tiene_personalizacion,
+                'perm_obj': perm_obj,
+                'permisos': permisos_items,
+            })
+
+        if usuarios_bloque:
+            total_usuarios_mostrados += len(usuarios_bloque)
+            bloques_portafolio.append({
+                'portafolio': port,
+                'usuarios': usuarios_bloque,
+            })
+
+    context = {
+        'titulo_pagina': 'Panel de Permisos (Superusuario)',
+        'todos_portafolios': todos_portafolios,
+        'portafolio_id': portafolio_id,
+        'q_search': q_search,
+        'bloques_portafolio': bloques_portafolio,
+        'total_usuarios_mostrados': total_usuarios_mostrados,
+        'permisos_catalogo': PERMISOS_CATALOGO,
+    }
+    return render(request, 'gestion_propiedades/saas_panel_permisos.html', context)
 
 
 # --- FACTURACIÓN SAAS (PAY-AS-YOU-GROW) ---
@@ -5696,7 +5899,7 @@ def _parsear_parametros_simulacion(request, portafolios):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def simular_recalculo_liquidaciones_view(request):
     """
     Vista previa en modo solo lectura para simular el recálculo de liquidaciones
@@ -5754,7 +5957,7 @@ def simular_recalculo_liquidaciones_view(request):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def exportar_simulacion_recalculo(request):
     """Exporta la vista previa de simulación en CSV o Excel sin modificar ningún dato."""
     from django.http import HttpResponse
@@ -5797,7 +6000,7 @@ def exportar_simulacion_recalculo(request):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def aplicar_recalculo_propietario_view(request, propietario_id):
     """
     Aplica y confirma el recálculo de liquidaciones pendientes para UN propietario,
@@ -5867,7 +6070,7 @@ def aplicar_recalculo_propietario_view(request, propietario_id):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def toggle_visibilidad_marca_recalculada_view(request, historial_id):
     """Permite a la agencia mostrar u ocultar la etiqueta 'versión recalculada' al propietario."""
     if request.method != 'POST':
@@ -5896,7 +6099,7 @@ def toggle_visibilidad_marca_recalculada_view(request, historial_id):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def revertir_recalculo_liquidacion_view(request, historial_id):
     """
     Restaura la versión anterior exacta de una liquidación y sus recibos mientras siga sin pagar,
@@ -5943,7 +6146,7 @@ def revertir_recalculo_liquidacion_view(request, historial_id):
 
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('recalcular_liquidaciones')
 def marcar_estado_cuenta_enviado_view(request, propietario_id):
     """Registra explícitamente que el estado de cuenta de un período fue enviado/compartido al propietario."""
     if request.method != 'POST':

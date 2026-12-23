@@ -4584,3 +4584,201 @@ class RecalculoLiquidacionesMoraTests(TestCase):
 
 
 
+
+
+class PanelPermisosYReglasMoraTests(TestCase):
+    def setUp(self):
+        self.superuser = User.objects.create_superuser(
+            username='superadmin_perm',
+            email='super@perm.com',
+            password='password123',
+        )
+        self.dueno_a = User.objects.create_user(
+            username='dueno_perm_a',
+            email='dueno_a@perm.com',
+            password='password123',
+        )
+        self.asistente_a = User.objects.create_user(
+            username='asistente_perm_a',
+            email='asistente_a@perm.com',
+            password='password123',
+        )
+        self.dueno_b = User.objects.create_user(
+            username='dueno_perm_b',
+            email='dueno_b@perm.com',
+            password='password123',
+        )
+
+        self.portafolio_a = Portafolio.objects.create(nombre='Portafolio Perm A', propietario=self.dueno_a)
+        self.portafolio_b = Portafolio.objects.create(nombre='Portafolio Perm B', propietario=self.dueno_b)
+
+        from .models import AccesoPortafolio, SuscripcionCliente
+        SuscripcionCliente.objects.create(usuario=self.dueno_a, plan='PRO', estado='ACTIVA')
+        SuscripcionCliente.objects.create(usuario=self.dueno_b, plan='PRO', estado='ACTIVA')
+        AccesoPortafolio.objects.create(
+            portafolio=self.portafolio_a,
+            usuario=self.asistente_a,
+            rol='ASISTENTE',
+        )
+
+        self.prop_a = Propiedad.objects.create(
+            portafolio=self.portafolio_a,
+            nombre_o_numero='Apt Perm A1',
+            precio_alquiler_sugerido=Decimal('10000.00'),
+        )
+        self.prop_b = Propiedad.objects.create(
+            portafolio=self.portafolio_b,
+            nombre_o_numero='Apt Perm B1',
+            precio_alquiler_sugerido=Decimal('12000.00'),
+        )
+        self.inq_a = Inquilino.objects.create(
+            nombre='Inq Perm A',
+            telefono='8095550011',
+        )
+        self.inq_b = Inquilino.objects.create(
+            nombre='Inq Perm B',
+            telefono='8095550022',
+        )
+        self.contrato_a = Contrato.objects.create(
+            propiedad=self.prop_a,
+            inquilino=self.inq_a,
+            fecha_inicio=date(2026, 1, 1),
+            fecha_fin=date(2027, 1, 1),
+            monto_renta=Decimal('10000.00'),
+            dia_de_pago=1,
+            activo=True,
+        )
+        self.contrato_b = Contrato.objects.create(
+            propiedad=self.prop_b,
+            inquilino=self.inq_b,
+            fecha_inicio=date(2026, 1, 1),
+            fecha_fin=date(2027, 1, 1),
+            monto_renta=Decimal('12000.00'),
+            dia_de_pago=1,
+            activo=True,
+        )
+        self.factura_a = Factura.objects.create(
+            contrato=self.contrato_a,
+            concepto='Renta Perm A',
+            fecha_emision=date(2026, 10, 1),
+            fecha_vencimiento=date(2026, 10, 5),
+            monto_base=Decimal('10000.00'),
+            estado='ATRASADA',
+        )
+        CargoMora.objects.create(
+            factura=self.factura_a,
+            mes_aplicado=10,
+            anio_aplicado=2026,
+            monto=Decimal('500.00'),
+        )
+        self.factura_b = Factura.objects.create(
+            contrato=self.contrato_b,
+            concepto='Renta Perm B',
+            fecha_emision=date(2026, 10, 1),
+            fecha_vencimiento=date(2026, 10, 5),
+            monto_base=Decimal('12000.00'),
+            estado='ATRASADA',
+        )
+
+    def test_asistente_no_ve_ni_puede_quitar_mora_ni_editar_factura_por_defecto(self):
+        self.client.login(username='asistente_perm_a', password='password123')
+
+        # No debe ver botón ni modal de quitar mora en las 3 vistas
+        for url in [
+            reverse('detalle_propiedad', args=[self.prop_a.id]),
+            reverse('lista_facturas_global'),
+            reverse('registrar_pago', args=[self.factura_a.id]),
+        ]:
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200)
+            html = resp.content.decode('utf-8')
+            self.assertNotIn(f'modalQuitarMora{self.factura_a.id}', html)
+            self.assertNotIn('editar-superuser', html)
+
+        # POST directo a quitar_mora_factura bloqueado
+        self.client.post(reverse('quitar_mora_factura', args=[self.factura_a.id]), {'modo': 'TODO'})
+        self.factura_a.refresh_from_db()
+        self.assertEqual(self.factura_a.total_mora, Decimal('500.00'))
+
+        # Acceso a editar_factura_superuser y saas_panel_permisos bloqueado
+        resp_edit = self.client.get(reverse('editar_factura_superuser', args=[self.factura_a.id]))
+        self.assertEqual(resp_edit.status_code, 302)
+        resp_panel = self.client.get(reverse('saas_panel_permisos'))
+        self.assertEqual(resp_panel.status_code, 302)
+
+    def test_panel_permisos_solo_superuser_y_asignacion_dinamica(self):
+        from .models import PermisoUsuarioPortafolio
+
+        # Dueño no puede entrar al panel de permisos
+        self.client.login(username='dueno_perm_a', password='password123')
+        self.assertEqual(self.client.get(reverse('saas_panel_permisos')).status_code, 302)
+        # Dueño no puede editar factura por defecto
+        self.assertEqual(
+            self.client.get(reverse('editar_factura_superuser', args=[self.factura_a.id])).status_code,
+            302,
+        )
+
+        # Superusuario entra al panel y habilita editar_factura al dueño A
+        self.client.login(username='superadmin_perm', password='password123')
+        resp_panel = self.client.get(reverse('saas_panel_permisos'))
+        self.assertEqual(resp_panel.status_code, 200)
+
+        self.client.post(reverse('saas_panel_permisos'), {
+            'accion': 'guardar',
+            'portafolio_id': self.portafolio_a.id,
+            'usuario_id': self.dueno_a.id,
+            'perm_quitar_mora': 'on',
+            'perm_editar_factura': 'on',
+            'perm_crear_propiedad': 'on',
+            'perm_gestionar_equipo': 'on',
+            'perm_recalcular_liquidaciones': 'on',
+        })
+        self.assertTrue(
+            PermisoUsuarioPortafolio.objects.filter(
+                portafolio=self.portafolio_a,
+                usuario=self.dueno_a,
+                puede_editar_factura=True,
+            ).exists()
+        )
+
+        # Dueño A ahora puede editar su factura en Portafolio A, pero NO la de Portafolio B
+        self.client.login(username='dueno_perm_a', password='password123')
+        self.assertEqual(
+            self.client.get(reverse('editar_factura_superuser', args=[self.factura_a.id])).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(reverse('editar_factura_superuser', args=[self.factura_b.id])).status_code,
+            302,
+        )
+
+        # Superusuario habilita quitar_mora al asistente A y luego restaura defecto
+        self.client.login(username='superadmin_perm', password='password123')
+        self.client.post(reverse('saas_panel_permisos'), {
+            'accion': 'guardar',
+            'portafolio_id': self.portafolio_a.id,
+            'usuario_id': self.asistente_a.id,
+            'perm_quitar_mora': 'on',
+        })
+
+        self.client.login(username='asistente_perm_a', password='password123')
+        html_det = self.client.get(reverse('detalle_propiedad', args=[self.prop_a.id])).content.decode('utf-8')
+        self.assertIn(f'modalQuitarMora{self.factura_a.id}', html_det)
+
+        self.client.post(reverse('quitar_mora_factura', args=[self.factura_a.id]), {'modo': 'TODO'})
+        self.factura_a.refresh_from_db()
+        self.assertEqual(self.factura_a.total_mora, Decimal('0.00'))
+
+        # Superusuario restaura defecto para asistente A -> vuelve a quedar bloqueado
+        self.client.login(username='superadmin_perm', password='password123')
+        self.client.post(reverse('saas_panel_permisos'), {
+            'accion': 'restaurar',
+            'portafolio_id': self.portafolio_a.id,
+            'usuario_id': self.asistente_a.id,
+        })
+        self.assertFalse(
+            PermisoUsuarioPortafolio.objects.filter(
+                portafolio=self.portafolio_a,
+                usuario=self.asistente_a,
+            ).exists()
+        )

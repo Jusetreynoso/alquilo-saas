@@ -4,13 +4,24 @@ from django.contrib import messages
 from django.db import transaction
 from django.contrib.auth.models import User
 from .models import Portafolio, AccesoPortafolio
-from .utils_rbac import propietario_requerido
+from .utils_rbac import (
+    propietario_requerido,
+    permiso_requerido,
+    portafolios_con_permiso,
+)
+
+def _obtener_portafolio_equipo(user):
+    portafolio = Portafolio.objects.filter(propietario=user).first()
+    if portafolio:
+        return portafolio
+    habilitados = portafolios_con_permiso(user, 'gestionar_equipo')
+    return habilitados[0] if habilitados else None
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('gestionar_equipo')
 def mi_equipo(request):
-    portafolio = Portafolio.objects.filter(propietario=request.user).first()
-    accesos = AccesoPortafolio.objects.filter(portafolio=portafolio)
+    portafolio = _obtener_portafolio_equipo(request.user)
+    accesos = AccesoPortafolio.objects.filter(portafolio=portafolio) if portafolio else AccesoPortafolio.objects.none()
     
     context = {
         'titulo_pagina': 'Mi Equipo Operacional',
@@ -20,9 +31,12 @@ def mi_equipo(request):
     return render(request, 'gestion_propiedades/equipo/lista.html', context)
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('gestionar_equipo')
 def crear_asistente(request):
-    portafolio = Portafolio.objects.filter(propietario=request.user).first()
+    portafolio = _obtener_portafolio_equipo(request.user)
+    if not portafolio:
+        messages.error(request, "No se encontró un portafolio habilitado para gestionar equipo.")
+        return redirect('dashboard')
     
     try:
         if request.user.suscripcion.estado != 'ACTIVA':
@@ -78,9 +92,10 @@ def crear_asistente(request):
     return render(request, 'gestion_propiedades/equipo/crear.html', context)
 
 @login_required(login_url='/login/')
-@propietario_requerido
+@permiso_requerido('gestionar_equipo')
 def eliminar_asistente(request, acceso_id):
-    acceso = get_object_or_404(AccesoPortafolio, id=acceso_id, portafolio__propietario=request.user)
+    portafolios_habilitados = portafolios_con_permiso(request.user, 'gestionar_equipo')
+    acceso = get_object_or_404(AccesoPortafolio, id=acceso_id, portafolio__in=portafolios_habilitados)
     
     # Eliminamos primero al User base para purgarlo del ecosistema
     user_purgar = acceso.usuario

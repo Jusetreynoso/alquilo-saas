@@ -794,12 +794,12 @@
                                 <td class="py-3 text-end px-4">
                                     {% if factura.estado == 'PENDIENTE' or factura.estado == 'ATRASADA' %}
                                         <a href="{% url 'registrar_pago' factura.id %}" class="btn btn-sm btn-success shadow-sm me-1" title="Cobrar (Resta: RD${{ factura.saldo_pendiente|dinero }})">💳 Cobrar</a>
-                                        {% if factura.total_mora > 0 %}
+                                        {% if factura.total_mora > 0 and puede_quitar_mora %}
                                         <button type="button" class="btn btn-sm btn-outline-danger shadow-sm me-1" data-bs-toggle="modal" data-bs-target="#modalQuitarMora{{ factura.id }}" title="Quitar o ajustar mora acumulada">🚫 Mora</button>
                                         {% endif %}
                                     {% endif %}
                                     
-                                    {% if factura.tiene_mora_desfasada_en_recibos %}
+                                    {% if factura.tiene_mora_desfasada_en_recibos and puede_quitar_mora %}
                                     <form action="{% url 'quitar_mora_factura' factura.id %}" method="POST" class="d-inline" onsubmit="return confirm('Esta factura ya no tiene mora, pero sus recibos conservan monto aplicado a mora. ¿Recalcular distribución de abonos?');">
                                         {% csrf_token %}
                                         <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -807,8 +807,8 @@
                                     </form>
                                     {% endif %}
 
-                                    {% if request.user.is_superuser %}
-                                    <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark shadow-sm me-1" title="Modificar factura, moras o pagos (Superadmin)">🛠️</a>
+                                    {% if puede_editar_factura %}
+                                    <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark shadow-sm me-1" title="Modificar factura, moras o pagos">🛠️</a>
                                     {% endif %}
                                     
                                     {% for recibo in factura.recibos.all %}
@@ -831,6 +831,7 @@
                         </tbody>
                     </table>
                 </div>
+                {% if puede_quitar_mora %}
                 {% for factura in facturas %}
                     {% if factura.estado == 'PENDIENTE' or factura.estado == 'ATRASADA' %}
                         {% if factura.total_mora > 0 %}
@@ -838,6 +839,7 @@
                         {% endif %}
                     {% endif %}
                 {% endfor %}
+                {% endif %}
             </div>
         </div>
     </div>

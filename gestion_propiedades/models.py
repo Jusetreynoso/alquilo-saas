@@ -296,6 +296,47 @@ class AccesoPortafolio(models.Model):
     def __str__(self):
         return f"{self.usuario.username} - {self.portafolio.nombre} ({self.rol})"
 
+
+class PermisoUsuarioPortafolio(models.Model):
+    """
+    Permisos granulares por usuario y portafolio administrados desde el Panel de Permisos
+    del Superusuario. Un valor None hereda la regla por defecto del rol.
+    """
+    portafolio = models.ForeignKey(
+        Portafolio,
+        on_delete=models.CASCADE,
+        related_name='permisos_usuarios'
+    )
+    usuario = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='permisos_portafolio'
+    )
+    puede_quitar_mora = models.BooleanField(null=True, blank=True, default=None)
+    puede_editar_factura = models.BooleanField(null=True, blank=True, default=None)
+    puede_crear_factura_manual = models.BooleanField(null=True, blank=True, default=None)
+    puede_generar_facturas_masivas = models.BooleanField(null=True, blank=True, default=None)
+    puede_prorratear_factura = models.BooleanField(null=True, blank=True, default=None)
+    puede_crear_propiedad = models.BooleanField(null=True, blank=True, default=None)
+    puede_gestionar_equipo = models.BooleanField(null=True, blank=True, default=None)
+    puede_recalcular_liquidaciones = models.BooleanField(null=True, blank=True, default=None)
+    actualizado_en = models.DateTimeField(auto_now=True)
+    actualizado_por = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='permisos_asignados_por'
+    )
+
+    class Meta:
+        unique_together = ('portafolio', 'usuario')
+        verbose_name = 'Permiso de Usuario en Portafolio'
+        verbose_name_plural = 'Permisos de Usuarios en Portafolios'
+
+    def __str__(self):
+        return f"Permisos {self.usuario.username} @ {self.portafolio.nombre}"
+
 class PropietarioInmueble(models.Model):
     TIPO_COMISION_CHOICES = [
         ('PORCENTAJE', 'Porcentaje sobre Cobro (%)'),

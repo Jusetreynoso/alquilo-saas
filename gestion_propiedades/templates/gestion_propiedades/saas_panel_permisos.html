@@ -1,0 +1,163 @@
+{% extends 'gestion_propiedades/base.html' %}
+
+{% block titulo %}{{ titulo_pagina }}{% endblock %}
+
+{% block encabezado %}
+<div class="d-flex justify-content-between align-items-center flex-wrap w-100 gap-2">
+    <div>
+        <h2 class="h4 mb-0 fw-bold text-dark">🔐 {{ titulo_pagina }}</h2>
+        <small class="text-muted">Asigna o revoca permisos granulares por usuario y portafolio sin modificar código.</small>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'saas_master_control' %}" class="btn btn-outline-secondary btn-sm fw-bold">
+            ⬅ Volver a Master Control
+        </a>
+    </div>
+</div>
+{% endblock %}
+
+{% block contenido %}
+<!-- Reglas por defecto -->
+<div class="alert alert-info border-0 shadow-sm mb-4">
+    <div class="d-flex align-items-start gap-2">
+        <div class="fs-5">ℹ️</div>
+        <div class="small">
+            <strong>Reglas base por rol (cuando no hay personalización):</strong>
+            <ul class="mb-0 mt-1">
+                <li><strong>Propietario / Administrador del Portafolio:</strong> Puede eliminar/condonar moras, prorratear facturas iniciales, crear propiedades, gestionar equipo y recalcular liquidaciones. <em>No</em> tiene acceso por defecto a modificar/eliminar facturas ni a crear facturas manuales/masivas salvo que se le habilite aquí.</li>
+                <li><strong>Asistente:</strong> Solo lectura y cobros operativos. <em>No</em> puede eliminar/condonar moras ni modificar facturas salvo que el Superusuario se lo habilite explícitamente aquí.</li>
+                <li><strong>Superusuario:</strong> Siempre tiene acceso total a todas las funciones y a este panel.</li>
+            </ul>
+        </div>
+    </div>
+</div>
+
+<!-- Filtros -->
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body py-3">
+        <form method="GET" class="row g-2 align-items-center">
+            <div class="col-md-4">
+                <select name="portafolio_id" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="TODOS">📂 Todos los Portafolios</option>
+                    {% for p in todos_portafolios %}
+                        <option value="{{ p.id }}" {% if portafolio_id == p.id|stringformat:'s' %}selected{% endif %}>
+                            📂 {{ p.nombre }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-5">
+                <input type="text" name="q" value="{{ q_search }}" class="form-control form-control-sm" placeholder="🔍 Buscar por usuario, nombre, correo o portafolio...">
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+                <button type="submit" class="btn btn-primary btn-sm fw-bold flex-grow-1">Filtrar</button>
+                {% if q_search or portafolio_id != 'TODOS' %}
+                <a href="{% url 'saas_panel_permisos' %}" class="btn btn-outline-secondary btn-sm">Limpiar</a>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if not bloques_portafolio %}
+<div class="card border-0 shadow-sm">
+    <div class="card-body text-center py-5 text-muted">
+        No se encontraron usuarios o portafolios que coincidan con el filtro aplicado.
+    </div>
+</div>
+{% endif %}
+
+{% for bloque in bloques_portafolio %}
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-header bg-dark text-white py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <h5 class="mb-0 fw-bold">📂 {{ bloque.portafolio.nombre }}</h5>
+            <small class="text-white-50">Portafolio #{{ bloque.portafolio.id }} · {{ bloque.usuarios|length }} usuario(s)</small>
+        </div>
+    </div>
+    <div class="card-body p-3">
+        {% for item in bloque.usuarios %}
+        <div class="border rounded-3 p-3 mb-3 bg-light bg-opacity-50">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 pb-2 border-bottom">
+                <div>
+                    <span class="fw-bold fs-6 text-dark">
+                        👤 {{ item.usuario.get_full_name|default:item.usuario.username }}
+                    </span>
+                    <span class="text-muted small ms-1">({{ item.usuario.username }})</span>
+                    <span class="badge {{ item.rol_badge }} ms-2">{{ item.rol_label }}</span>
+                    {% if item.usuario.is_superuser %}
+                        <span class="badge bg-warning text-dark ms-1">👑 Superusuario</span>
+                    {% endif %}
+                    {% if item.tiene_personalizacion %}
+                        <span class="badge bg-success-subtle text-success border border-success-subtle ms-1">✨ Permisos Personalizados</span>
+                    {% else %}
+                        <span class="badge bg-light text-secondary border ms-1">Por defecto del rol</span>
+                    {% endif %}
+                </div>
+                {% if item.perm_obj and item.perm_obj.actualizado_por %}
+                <small class="text-muted">
+                    Último ajuste: {{ item.perm_obj.actualizado_en|date:"d/m/Y H:i" }} por {{ item.perm_obj.actualizado_por.username }}
+                </small>
+                {% endif %}
+            </div>
+
+            {% if item.usuario.is_superuser %}
+            <div class="alert alert-warning py-2 px-3 mb-0 small">
+                Los Superusuarios tienen acceso total permanente a todos los permisos del sistema.
+            </div>
+            {% else %}
+            <form method="POST" action="{% url 'saas_panel_permisos' %}">
+                {% csrf_token %}
+                <input type="hidden" name="portafolio_id" value="{{ bloque.portafolio.id }}">
+                <input type="hidden" name="usuario_id" value="{{ item.usuario.id }}">
+                <input type="hidden" name="filtro_portafolio" value="{{ portafolio_id }}">
+                <input type="hidden" name="filtro_q" value="{{ q_search }}">
+
+                <div class="row g-2 mb-3">
+                    {% for perm in item.permisos %}
+                    <div class="col-md-6 col-xl-3">
+                        <div class="p-2 border rounded bg-white h-100 d-flex flex-column justify-content-between {% if perm.es_personalizado %}border-primary{% endif %}">
+                            <div class="form-check form-switch mb-1">
+                                <input
+                                    class="form-check-input"
+                                    type="checkbox"
+                                    role="switch"
+                                    id="perm_{{ bloque.portafolio.id }}_{{ item.usuario.id }}_{{ perm.codigo }}"
+                                    name="perm_{{ perm.codigo }}"
+                                    {% if perm.valor_efectivo %}checked{% endif %}
+                                >
+                                <label class="form-check-label fw-semibold small text-dark" for="perm_{{ bloque.portafolio.id }}_{{ item.usuario.id }}_{{ perm.codigo }}">
+                                    {{ perm.icono }} {{ perm.nombre }}
+                                </label>
+                            </div>
+                            <div class="text-muted" style="font-size: 0.74rem; line-height: 1.25;">
+                                {{ perm.descripcion }}
+                                <div class="mt-1">
+                                    <span class="badge {% if perm.valor_default %}bg-light text-success border{% else %}bg-light text-secondary border{% endif %}" style="font-size: 0.68rem;">
+                                        Default rol: {% if perm.valor_default %}Permitido{% else %}Bloqueado{% endif %}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+
+                <div class="d-flex justify-content-end gap-2">
+                    {% if item.tiene_personalizacion %}
+                    <button type="submit" name="accion" value="restaurar" class="btn btn-outline-secondary btn-sm" onclick="return confirm('¿Restaurar los permisos de {{ item.usuario.username }} a los valores por defecto de su rol?');">
+                        ↩️ Restaurar Defecto
+                    </button>
+                    {% endif %}
+                    <button type="submit" name="accion" value="guardar" class="btn btn-primary btn-sm fw-bold px-3">
+                        💾 Guardar Permisos
+                    </button>
+                </div>
+            </form>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endfor %}
+{% endblock %}

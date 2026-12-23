@@ -229,7 +229,7 @@
                             <a class="nav-link text-white-50 py-1 small" href="{% url 'reporte_morosos' %}">🚨 Inquilinos Morosos</a>
                             <a class="nav-link text-white-50 py-1 small" href="{% url 'reporte_transparencia' %}">🔍 Transparencia</a>
                             <a class="nav-link text-white-50 py-1 small" href="{% url 'reporte_propietario' %}">🏢 Consolidado y Liquidación</a>
-                            {% if request.user.portafolios.all or request.user.is_superuser %}
+                            {% if permiso_recalcular_liquidaciones %}
                             <a class="nav-link text-white-50 py-1 small" href="{% url 'simular_recalculo_liquidaciones' %}">🔄 Recálculo de Mora</a>
                             {% endif %}
                         </div>
@@ -260,14 +260,20 @@
                     <li class="nav-item mt-4 pt-4 border-top border-secondary">
                     {% if user.is_superuser %}
                         <a class="nav-link text-warning fw-bold" href="{% url 'saas_master_control' %}">👑 Master Control SaaS</a>
+                        <a class="nav-link text-info fw-bold" href="{% url 'saas_panel_permisos' %}">🔐 Panel de Permisos</a>
                         <a class="nav-link {% if 'plantillas' in request.resolver_match.url_name %}text-white fw-bold{% else %}text-white-50{% endif %}" href="{% url 'lista_plantillas' %}">📄 Plantillas del Sistema</a>
                     {% else %}
                         {% if request.user.portafolios.all %}
                         <a class="nav-link {% if request.resolver_match.url_name == 'editar_portafolio' %}text-white fw-bold{% else %}text-white-50{% endif %}" href="{% url 'editar_portafolio' %}">⚙️ Ajustes Agencia / Marca Blanca</a>
                         <a class="nav-link {% if 'plantillas' in request.resolver_match.url_name %}text-white fw-bold{% else %}text-white-50{% endif %}" href="{% url 'lista_plantillas' %}">📄 Plantillas Contratos</a>
+                        {% if permiso_gestionar_equipo %}
                         <a class="nav-link text-success fw-bold" href="{% url 'mi_equipo' %}">👥 Mi Equipo (Operacional)</a>
+                        {% endif %}
                         <a class="nav-link text-info fw-bold" href="{% url 'mi_suscripcion' %}">💳 Mi Facturación B2B</a>
                         {% else %}
+                        {% if permiso_gestionar_equipo %}
+                        <a class="nav-link text-success fw-bold" href="{% url 'mi_equipo' %}">👥 Mi Equipo (Operacional)</a>
+                        {% endif %}
                         <span class="nav-link text-muted small fst-italic px-3 py-2"><i class="fa-solid fa-user-shield"></i> Modo Asistente Operativo</span>
                         {% endif %}
                     {% endif %}

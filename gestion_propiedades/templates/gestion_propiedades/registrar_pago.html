@@ -18,8 +18,8 @@
                 </div>
                 <div>
                     👤 Inquilino: <span class="text-primary">{{ factura.contrato.inquilino.nombre }}</span>
-                    {% if request.user.is_superuser %}
-                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark ms-2" title="Modificar factura, moras o pagos (Superadmin)">
+                    {% if puede_editar_factura %}
+                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark ms-2" title="Modificar factura, moras o pagos">
                             🛠️ Modificar Factura
                         </a>
                     {% endif %}
@@ -87,7 +87,7 @@
                                                     <div class="fw-bold text-danger">⚠️ 1. Mora Acumulada</div>
                                                     <small class="text-muted">Prioridad 1 en abonos (Sin comisión legal)</small>
                                                 </div>
-                                                {% if factura.total_mora > 0 %}
+                                                {% if factura.total_mora > 0 and puede_quitar_mora %}
                                                 <button type="button" class="btn btn-sm btn-outline-danger py-1 px-2 fw-bold" data-bs-toggle="modal" data-bs-target="#modalQuitarMora{{ factura.id }}" title="Quitar o ajustar mora de esta factura">
                                                     <i class="fa-solid fa-ban me-1"></i> Quitar Mora
                                                 </button>
@@ -301,7 +301,7 @@
     </div>
 </div>
 
-{% if factura.total_mora > 0 %}
+{% if factura.total_mora > 0 and puede_quitar_mora %}
     {% include 'gestion_propiedades/partials/modal_quitar_mora.html' with factura=factura %}
 {% endif %}
 

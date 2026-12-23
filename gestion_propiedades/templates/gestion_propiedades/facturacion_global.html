@@ -6,11 +6,12 @@
     <div class="d-flex justify-content-between align-items-center w-100 flex-wrap gap-2">
         <span>{{ titulo_pagina }}</span>
         <div class="d-flex gap-2">
-            {% if request.user.is_superuser %}
-            <a href="{% url 'crear_factura_manual' %}" class="btn btn-primary fw-bold shadow-sm" title="Solo visible para Superadministrador">
+            {% if puede_crear_factura_manual %}
+            <a href="{% url 'crear_factura_manual' %}" class="btn btn-primary fw-bold shadow-sm">
                 ➕ Nueva Factura Manual
             </a>
-            <!-- Botón para correr la facturación masiva si es necesario -->
+            {% endif %}
+            {% if puede_generar_facturas_masivas %}
             <a href="{% url 'generar_facturas_masivas' %}" class="btn btn-warning fw-bold text-dark shadow-sm">
                 ⚡ Correr Facturación Masiva
             </a>
@@ -109,7 +110,7 @@
                                         <div class="d-flex flex-column gap-1 align-items-center">
                                             <a href="{% url 'registrar_pago' factura.id %}" class="btn btn-sm btn-primary w-100">Registrar Pago</a>
                                             
-                                            {% if factura.total_mora > 0 %}
+                                            {% if factura.total_mora > 0 and factura.puede_quitar_mora_usuario %}
                                             <button type="button" class="btn btn-sm btn-outline-danger w-100 py-1" data-bs-toggle="modal" data-bs-target="#modalQuitarMora{{ factura.id }}" title="Quitar o ajustar mora acumulada">
                                                 🚫 Quitar Mora (${{ factura.total_mora|dinero }})
                                             </button>
@@ -127,7 +128,7 @@
                                                 </div>
                                             {% endif %}
 
-                                            {% if factura.es_prorrateable %}
+                                            {% if factura.es_prorrateable and factura.puede_prorratear_usuario %}
                                                 <button type="button" class="btn btn-sm btn-warning fw-bold text-dark w-100 shadow-sm border border-warning" data-bs-toggle="modal" data-bs-target="#modalProrrateo{{ factura.id }}">
                                                     🌟 Prorrateo
                                                 </button>
@@ -136,7 +137,7 @@
                                     {% else %}
                                         <span class="text-success small fw-bold d-block">✓ Completado</span>
                                     {% endif %}
-                                    {% if factura.tiene_mora_desfasada_en_recibos %}
+                                    {% if factura.tiene_mora_desfasada_en_recibos and factura.puede_quitar_mora_usuario %}
                                         <form action="{% url 'quitar_mora_factura' factura.id %}" method="POST" class="w-100 mt-1" onsubmit="return confirm('Esta factura ya no tiene mora, pero sus recibos conservan monto aplicado a mora. ¿Recalcular distribución de abonos?');">
                                             {% csrf_token %}
                                             <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -145,8 +146,8 @@
                                             </button>
                                         </form>
                                     {% endif %}
-                                    {% if request.user.is_superuser %}
-                                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark w-100 mt-1 py-1" title="Modificar factura, moras o pagos (Superadmin)">
+                                    {% if factura.puede_editar_factura_usuario %}
+                                        <a href="{% url 'editar_factura_superuser' factura.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-dark w-100 mt-1 py-1" title="Modificar factura, moras o pagos">
                                             🛠️ Editar Factura
                                         </a>
                                     {% endif %}
@@ -154,7 +155,7 @@
                             </tr>
                             
                             <!-- Modal: Prorratear Factura Dinámica -->
-                            {% if factura.es_prorrateable %}
+                            {% if factura.es_prorrateable and factura.puede_prorratear_usuario %}
                             <div class="modal fade" id="modalProrrateo{{ factura.id }}" tabindex="-1" aria-labelledby="modalProrrateoLabel{{ factura.id }}" aria-hidden="true">
                               <div class="modal-dialog modal-dialog-centered">
                                 <div class="modal-content border-0 shadow-lg">
@@ -201,7 +202,7 @@
                     </table>
                 </div>
                 {% for factura in facturas %}
-                    {% if factura.estado != 'PAGADA' and factura.estado != 'ANULADA' and factura.total_mora > 0 %}
+                    {% if factura.estado != 'PAGADA' and factura.estado != 'ANULADA' and factura.total_mora > 0 and factura.puede_quitar_mora_usuario %}
                         {% include 'gestion_propiedades/partials/modal_quitar_mora.html' with factura=factura %}
                     {% endif %}
                 {% endfor %}
